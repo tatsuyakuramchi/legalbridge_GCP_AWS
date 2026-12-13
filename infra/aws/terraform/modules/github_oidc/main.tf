@@ -1,4 +1,6 @@
-# GitHub Actions が鍵なしで AWS を使うためのロール（OIDC）。main への push のデプロイだけに許す。
+# GitHub Actions が鍵なしで AWS を使うためのロール（OIDC）。GitHub の環境 production で動くジョブ
+# （.github/workflows/deploy-aws.yml）だけに許す。環境の側で「main だけ」「承認者」を決める
+# （docs/aws/terraform.md「GitHub Actions のデプロイ」）。
 # できること：ECR へイメージを入れる・タスク定義を登録してサービスを更新する・DB 移行のタスクを走らせて
 # ログを読む。それ以外（IAM・ネットワーク・RDS の変更）はできない（Terraform は人が流す）。
 
@@ -8,9 +10,9 @@ variable "github_repository" {
   type        = string
 }
 variable "allowed_refs" {
-  description = "引き受けを許す ref（sub の後ろ）"
+  description = "引き受けを許す sub の後ろ（environment:<名前> か ref:refs/heads/<枝>）"
   type        = list(string)
-  default     = ["ref:refs/heads/main"]
+  default     = ["environment:production"]
 }
 variable "create_oidc_provider" {
   description = "アカウントに GitHub の OIDC プロバイダがまだ無ければ true"

@@ -1,0 +1,148 @@
+name: deploy-aws
+
+# AWS（ECS）へのデプロイ。Cloud Build（infra/v3/cloudbuild.yaml）と同じ順に進める：
+#   試験（ci が main で通ったこと）→ イメージを作る → ECR へ → DB 移行 → ECS を切り替え
+# DB 移行が止まればデプロイしない（今の版のまま動き続ける）。
+#
+# 動かすには、リポジトリの Variables（Settings → Secrets and variables → Actions → Variables）に置く。
+# 値はどれも terraform output の値（docs/aws/terraform.md「GitHub Actions のデプロイ」）。秘密は無い。
+#   AWS_DEPLOY_ENABLED       true にしたときだけ動く（AWS ができるまでは何もしない）
+#   AWS_REGION               例 ap-northeast-1
+#   AWS_DEPLOY_ROLE_ARN      deploy_role_arn
+#   ECS_CLUSTER              ecs_cluster
+#   MIGRATE_SUBNETS          migrate_task.subnets（カンマ区切り）
+#   MIGRATE_SECURITY_GROUPS  migrate_task.security_groups（カンマ区切り）
+#   APP_URL                  （任意）切り替え後に /health を叩く URL。例 https://legalbridge.example.com
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      skip_migrate:
+        description: DB 移行を飛ばす（移行タスクだけを直したいときなど。普段は false）
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+# 同時に 2 本走らせない。後から来た分は前が終わるのを待つ（途中で止めると DB 移行が半端になる）。
+concurrency:
+  group: deploy-aws
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  CLUSTER: ${{ vars.ECS_CLUSTER }}
+  # workflow_run のときは ci が試した版、手で動かしたときは選んだ枝の先頭
+  SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  deploy:
+    if: >-
+      vars.AWS_DEPLOY_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: deploy-${{ github.run_id }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ECR のタグは書き換え不可（IMMUTABLE）。同じ版をもう一度流したときは作り直さずに使う。
+      - name: イメージを作って ECR へ
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          exists() { aws ecr describe-images --repository-name "$1" --image-ids imageTag="$SHA" >/dev/null 2>&1; }
+
+          # 本体：Cloud Build と同じ Dockerfile.v3 で作り、RDS の CA を足した層を重ねる
+          if exists legalbridge-v3; then echo "legalbridge-v3:$SHA はもうある"; else
+            docker build -f Dockerfile.v3 -t base-v3 .
+            docker build -f infra/aws/images/Dockerfile.rds-ca --build-arg BASE_IMAGE=base-v3 \
+              -t "$REGISTRY/legalbridge-v3:$SHA" infra/aws/images
+            docker push "$REGISTRY/legalbridge-v3:$SHA"
+          fi
+
+          if exists legalbridge-search-api; then echo "legalbridge-search-api:$SHA はもうある"; else
+            docker build -t base-search-api services/search-api
+            docker build -f infra/aws/images/Dockerfile.rds-ca --build-arg BASE_IMAGE=base-search-api \
+              -t "$REGISTRY/legalbridge-search-api:$SHA" infra/aws/images
+            docker push "$REGISTRY/legalbridge-search-api:$SHA"
+          fi
+
+          if exists legalbridge-migrate; then echo "legalbridge-migrate:$SHA はもうある"; else
+            docker build -f infra/aws/migrate/Dockerfile -t "$REGISTRY/legalbridge-migrate:$SHA" .
+            docker push "$REGISTRY/legalbridge-migrate:$SHA"
+          fi
+
+      - name: DB 移行
+        if: ${{ !inputs.skip_migrate }}
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          SUBNETS: ${{ vars.MIGRATE_SUBNETS }}
+          SECURITY_GROUPS: ${{ vars.MIGRATE_SECURITY_GROUPS }}
+        run: |
+          set -euo pipefail
+          TASK_DEFINITION=$(FAMILY=legalbridge-migrate CONTAINER=migrate IMAGE="$REGISTRY/legalbridge-migrate:$SHA" \
+            infra/aws/render-task-def.sh GIT_SHA="$SHA")
+          export TASK_DEFINITION
+          infra/aws/run-migrate-task.sh
+
+      - name: タスク定義を登録
+        id: taskdef
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          v3=$(FAMILY=legalbridge-v3 CONTAINER=v3 IMAGE="$REGISTRY/legalbridge-v3:$SHA" \
+            infra/aws/render-task-def.sh APP_REVISION="${SHA:0:12}" GIT_SHA="$SHA")
+          sa=$(FAMILY=legalbridge-search-api CONTAINER=search-api IMAGE="$REGISTRY/legalbridge-search-api:$SHA" \
+            infra/aws/render-task-def.sh APP_REVISION="${SHA:0:12}" GIT_SHA="$SHA")
+          echo "v3=$v3" >>"$GITHUB_OUTPUT"
+          echo "search_api=$sa" >>"$GITHUB_OUTPUT"
+
+      # V3 を先に切り替える。search-api は V3 の内部 API を呼ぶので後にする。
+      - name: V3 を切り替え
+        env:
+          SERVICE: legalbridge-v3
+          TASK_DEFINITION: ${{ steps.taskdef.outputs.v3 }}
+        run: infra/aws/deploy-service.sh
+
+      - name: search-api を切り替え
+        env:
+          SERVICE: legalbridge-search-api
+          TASK_DEFINITION: ${{ steps.taskdef.outputs.search_api }}
+        run: infra/aws/deploy-service.sh
+
+      - name: 外から /health を叩く
+        if: ${{ vars.APP_URL != '' }}
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: curl -fsS --retry 5 --retry-delay 10 --retry-all-errors "${APP_URL%/}/health"
+
+      - name: まとめ
+        if: always()
+        run: |
+          {
+            echo "### AWS デプロイ"
+            echo "- 版: \`$SHA\`"
+            echo "- V3: \`${{ steps.taskdef.outputs.v3 }}\`"
+            echo "- search-api: \`${{ steps.taskdef.outputs.search_api }}\`"
+          } >>"$GITHUB_STEP_SUMMARY"

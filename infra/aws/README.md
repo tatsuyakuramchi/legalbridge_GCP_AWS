@@ -15,6 +15,8 @@ infra/aws/
   migrate/Dockerfile        DB 移行の単発タスクのイメージ
   deploy-migrate-ecs.sh     タスクの中で infra/v3/deploy-migrate.sh を流す
   run-migrate-task.sh       GitHub Actions から移行タスクを起動して待つ
+  render-task-def.sh        タスク定義の新しい版を登録（イメージと環境変数だけ差し替え）
+  deploy-service.sh         ECS のサービスを切り替えて落ち着くまで待つ（戻されたら失敗）
   initial-load.sh           切替のとき 1 回だけ Cloud SQL → RDS
 ```
 

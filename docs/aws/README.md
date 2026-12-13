@@ -217,7 +217,7 @@ GCP 版の `infra/v3/203_retire_v2_schema.sql` は `public` の旧表を `legacy
 
 - [x] `infra/aws/terraform/`：共通（VPC・RDS・ECS・ECR・S3・Secrets Manager・定期実行・CloudWatch・SSM の中継・GitHub の OIDC）と、構成 A・B の入口（`docs/aws/terraform.md`）。validate・mock の試験まで。本物の AWS では未実行
 - [x] Google 側の Workload Identity の設定も Terraform で書く（`envs/google`）
-- [ ] `.github/workflows/`：試験（済み）→ イメージ作成 → ECR → DB 移行 → ECS へデプロイ
+- [x] `.github/workflows/deploy-aws.yml`：試験 → イメージ作成 → ECR → DB 移行 → ECS へデプロイ（`docs/aws/terraform.md` 6 章。実際の AWS では未実行）
 - [ ] 手順書：デプロイ・DB 移行・切替・切戻しの AWS 版（`docs/aws/` に足す）
 
 ### フェーズ 3・4：リハーサルと並行稼働

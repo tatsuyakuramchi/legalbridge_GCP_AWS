@@ -19,7 +19,7 @@
 | `modules/monitoring` | アラーム 5 本（GCP 版と同じ名前）・メール通知 |
 | `modules/bastion` | SSM の中継（予備系の同期・初回の移し替え） |
 | `modules/storage` | 保管用の S3（GCP の最終バックアップなど） |
-| `modules/github_oidc` | GitHub Actions のデプロイ用ロール（main だけ。ECR・ECS・移行タスクだけ触れる） |
+| `modules/github_oidc` | GitHub Actions のデプロイ用ロール（GitHub の環境 `production` のジョブだけ。ECR・ECS・移行タスクだけ触れる） |
 
 構成 A と B で違うのは入口だけ。DB・アプリ・定期実行・監視は同じものを作る。
 
@@ -51,8 +51,8 @@
    `terraform output ssm_target`・`rds_endpoint`、マスターのパスワードは `rds_master_user_secret_arn` から）。
    その後 RDS で、search-api の読み取りロールと同期用のロール（`infra/local/sql/backup_role.sql`）を作り、
    パスワードをシークレットに入れる
-7. **イメージ**：ECR の 3 つ（`terraform output ecr_repository_urls`）に入れる（GitHub Actions のデプロイ。次の作業）。
-   アプリのイメージには `infra/aws/images/Dockerfile.rds-ca` で RDS の CA 束を足す
+7. **イメージ**：GitHub Actions のデプロイ（6 章）を設定し、手で 1 回流す（Actions → deploy-aws → Run workflow）。
+   ECR の 3 つにイメージが入り、DB 移行が流れ、タスク定義が `bootstrap` から実物に替わる
 8. **Google**：`envs/google` で `terraform apply -var-file=google.tfvars`（GCP の権限で）→ 出力を
    `google_wif_audience`・`google_wif_service_account` に入れる
 9. **動かす**：`v3_desired_count = 1`・`search_api_desired_count = 1`、共有シークレットを入れたら `jobs_enabled = true` にして apply
@@ -89,3 +89,56 @@
 - **cloudflared の版**：既定は `latest`。動いた版に固定する（`cloudflared_image`）
 - **費用の目安**（記憶ベース・東京・月）：NAT 約 45 ドル＋通信、ALB 約 20 ドル、RDS db.t4g.medium シングル AZ 約 60 ドル、
   Fargate（V3 2vCPU/4GB＋search-api 1vCPU/2GB を常時 1 つずつ）約 120 ドル、WAF 約 10 ドル。正しくは AWS の料金計算ツールで
+
+## 6. GitHub Actions のデプロイ（`.github/workflows/deploy-aws.yml`）
+
+Cloud Build（`infra/v3/cloudbuild.yaml`）と同じ順に進める。
+
+1. `ci`（試験・型・ビルド・search-api・Terraform）が **main への push で通った**ら動く（`workflow_run`）。手でも動かせる
+2. イメージを 3 つ作って ECR へ。タグはコミットの SHA（ECR は書き換え不可なので、同じ SHA がもうあれば作らずに使う）
+   - V3：`Dockerfile.v3`（GCP と同じ）に `infra/aws/images/Dockerfile.rds-ca` を重ねる
+   - search-api：`services/search-api/Dockerfile` に同じ層を重ねる
+   - 移行：`infra/aws/migrate/Dockerfile`
+3. **DB 移行**：`legalbridge-migrate` のタスク定義を新しいイメージで登録し、`infra/aws/run-migrate-task.sh` で流す。
+   **止まればここで終わり**（サービスは前の版のまま動き続ける）
+4. `legalbridge-v3`・`legalbridge-search-api` のタスク定義を登録する（`infra/aws/render-task-def.sh`）。
+   今の最新の版をもとに、イメージと `APP_REVISION`・`GIT_SHA` だけを替える。メモリ・シークレット・ロールは Terraform のまま
+5. V3 → search-api の順にサービスを切り替え、落ち着くまで待つ（`infra/aws/deploy-service.sh`、上限 30 分）。
+   新しい版が立ち上がらなければ ECS が前の版へ戻し（circuit breaker）、ジョブは失敗になる
+6. `APP_URL` があれば外から `/health` を叩く
+
+同時には 1 本だけ（後の分は待つ。途中で止めると DB 移行が半端になるので取り消さない）。
+
+### 設定（AWS を立てたあと 1 回）
+
+**GitHub の環境**（Settings → Environments → New environment）：名前は `production`。
+
+- Deployment branches and tags：`Selected branches` で `main` だけ
+- Required reviewers：切替の前後など、人が確かめてから流したいときに付ける（任意）
+
+AWS のロールはこの環境のジョブだけを信じる（OIDC の `sub` が `repo:<owner/repo>:environment:production`）。
+環境の名前を変えるなら `modules/github_oidc` の `allowed_refs` も変える。
+
+**リポジトリの Variables**（Settings → Secrets and variables → Actions → Variables）。**秘密は 1 つも無い**（鍵は OIDC で借りる）：
+
+| 名前 | 値 |
+|---|---|
+| `AWS_DEPLOY_ENABLED` | `true`（これが無い間はデプロイは動かない） |
+| `AWS_REGION` | 例 `ap-northeast-1` |
+| `AWS_DEPLOY_ROLE_ARN` | `terraform output -raw deploy_role_arn` |
+| `ECS_CLUSTER` | `terraform output -raw ecs_cluster` |
+| `MIGRATE_SUBNETS` | `terraform output -json migrate_task` の `subnets`（カンマ区切り） |
+| `MIGRATE_SECURITY_GROUPS` | 同じく `security_groups`（カンマ区切り） |
+| `APP_URL` | 任意。構成 B は `https://<ドメイン>`、構成 A は Cloudflare の公開ホスト名 |
+
+`terraform output -json migrate_task | jq -r '.subnets | join(",")'` のように取り出す。
+
+### 気をつけること
+
+- **手で流すときの移行**：Run workflow の `skip_migrate` は普段は外したまま。移行タスクそのものが壊れて
+  直すときだけ使う（アプリだけ先に出すと、新しい列を読むコードが古い DB で落ちる）
+- **環境変数を変えるとき**：Terraform で変えて apply → 次のデプロイで反映（4 の段が最新の版をもとにするため）。
+  すぐ反映したいときは Run workflow（同じ SHA ならイメージは作り直さない）
+- **戻すとき**：戻したいコミットを revert して main に入れる。急ぐなら ECS のコンソールでサービスの
+  タスク定義を前の版にする（DB 移行は戻らないので、移行を伴う版を戻すときは SQL の互換を確かめる）
+- GCP の Cloud Build（`infra/v3/cloudbuild.yaml`）はこのリポジトリでは使わない。上流から来ても触らない
