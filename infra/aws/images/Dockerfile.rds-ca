@@ -1,0 +1,9 @@
+# アプリのイメージ（V3・search-api）に RDS の CA 束を 1 層だけ足す。中身は GCP 版と同じイメージのまま。
+#   Node の pg は PGSSLMODE=verify-full で証明書と名前を確かめる。RDS の CA は Node の既定の CA に無いので、
+#   NODE_EXTRA_CA_CERTS で足す（ECS のタスク定義が渡す。infra/aws/terraform/modules/app）。
+#
+#   docker build -f infra/aws/images/Dockerfile.rds-ca --build-arg BASE_IMAGE=<作ったアプリのイメージ> -t <ECR>:<タグ> .
+# 既にある /etc/ssl/certs に置く（新しいディレクトリに ADD --chmod すると、ディレクトリまで 644 になり読めない）。
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /etc/ssl/certs/rds-global-bundle.pem

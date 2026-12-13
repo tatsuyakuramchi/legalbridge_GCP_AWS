@@ -1,0 +1,8 @@
+project_id     = "legalbridge-488506"
+aws_account_id = "<AWS のアカウント ID>"
+# envs/prod の出力 task_role_names と同じ（既定のままなら書かなくてよい）
+# aws_role_names = ["legalbridge-v3-task", "legalbridge-search-api-task"]
+impersonate_targets = [
+  "<DRIVE_IMPERSONATE_SA に書く SA>",
+  "<GMAIL_DELEGATION_SA に書く SA>",
+]

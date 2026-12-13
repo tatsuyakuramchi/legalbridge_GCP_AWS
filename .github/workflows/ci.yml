@@ -56,3 +56,24 @@ jobs:
         run: for f in infra/aws/*.sh infra/local/bin/ops.sh infra/v3/deploy-migrate.sh; do bash -n "$f"; done
       - name: DB 移行のイメージを作る
         run: docker build -f infra/aws/migrate/Dockerfile -t legalbridge-migrate .
+
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: infra/aws/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+      - run: terraform fmt -check -recursive
+      - name: validate
+        run: |
+          for d in bootstrap envs/prod envs/google; do
+            (cd "$d" && terraform init -backend=false -input=false >/dev/null && terraform validate)
+          done
+      # AWS には触れない（mock_provider）。構成 A・B の両方が組み上がるか
+      - name: test
+        run: cd envs/prod && terraform test

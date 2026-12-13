@@ -1,0 +1,8 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+# 値の入った設定（秘密やドメイン）は入れない。*.example だけを入れる
+*.tfvars
+backend.hcl

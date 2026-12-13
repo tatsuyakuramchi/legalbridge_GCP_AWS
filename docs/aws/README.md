@@ -20,8 +20,8 @@ GCP（Cloud Run・Cloud SQL）で動いている V3 と search-api を、AWS（E
 
 ```
 A：Cloudflare あり
-  ブラウザ・Slack・依頼者 ─▶ Cloudflare Access ─▶ ALB ─▶ ECS（V3・search-api）─▶ RDS
-                            （/internal/* と /health はログインなしで通す）
+  ブラウザ・Slack・依頼者 ─▶ Cloudflare Access ─▶ Cloudflare Tunnel ─▶ cloudflared（ECS）─▶ 内部 ALB ─▶ ECS ─▶ RDS
+                            （/internal/* と /health はログインなしで通す。ALB はインターネットに出さない）
 
 B：Cloudflare なし
   ブラウザ・Slack・依頼者 ─▶ ALB（WAF）─┬─ 画面・API：Cognito でログイン（Google 連携）─▶ ECS ─▶ RDS
@@ -33,7 +33,7 @@ B：Cloudflare なし
 | ログイン | Cloudflare Access（Google かメールの確認コード） | Cognito のホストされた画面（Google Workspace を IdP にする） |
 | V3 の `AUTH_MODE` | `cloudflare`（実装済み） | `alb`（新しく作る） |
 | V3 が確かめるもの | `Cf-Access-Jwt-Assertion`（RS256、チームの公開鍵） | `x-amzn-oidc-data`（ES256、リージョンの公開鍵。署名した ALB の ARN も照合） |
-| ALB に届いてよい通信 | Cloudflare の IP だけ（セキュリティグループ）。または Cloudflare Tunnel で ALB を公開しない | どこからでも（WAF を付ける） |
+| ALB に届いてよい通信 | cloudflared のタスクだけ（Cloudflare Tunnel。ALB は VPC の中。2026-12-13 に Tunnel に決めた：Cloudflare の IP の一覧を持たなくてよい） | どこからでも（WAF を付ける） |
 | DNS | Cloudflare | Route 53 か今の管理先 |
 | 費用の目安（記憶ベース） | Access は 50 人まで無料 | Cognito は月 1 万人程度まで無料 |
 
@@ -49,7 +49,7 @@ search-api から V3 への呼び出し（支払Excel発行）は VPC の中で�
 | Cloud Run（V3・search-api） | ECS Fargate（V3 は 2 vCPU・4 GB から。Chromium で PDF を作るため。search-api も Chromium を使う） |
 | Cloud SQL | RDS for PostgreSQL（同じメジャーバージョン・PITR 7 日・バックアップ 14 世代） |
 | Secret Manager | Secrets Manager（タスク定義の `secrets` で環境変数として渡す） |
-| Cloud Scheduler | EventBridge Scheduler + API 送信先（`x-lb-webhook-token` を付ける） |
+| Cloud Scheduler | EventBridge のルール（UTC の cron）+ API 送信先（`x-lb-webhook-token` を付ける）。Scheduler は API 送信先を呼べないのでルールを使う |
 | Cloud Build・Artifact Registry | GitHub Actions（OIDC）・ECR。DB 移行は ECS の単発タスク |
 | Cloud Monitoring | CloudWatch（アラーム 5 本を同じ名前で） |
 | Cloud SQL Auth Proxy | SSM のポートフォワーディング（443 番だけで通る） |
@@ -215,8 +215,8 @@ GCP 版の `infra/v3/203_retire_v2_schema.sql` は `public` の旧表を `legacy
 
 ### フェーズ 1・3：インフラ・CI/CD
 
-- [ ] `infra/aws/`（Terraform）：共通（VPC・RDS・ECS・ECR・S3・Secrets Manager・Scheduler・CloudWatch）と、構成 A・B の入口
-- [ ] Google 側の Workload Identity の設定も Terraform で書く（google プロバイダ）
+- [x] `infra/aws/terraform/`：共通（VPC・RDS・ECS・ECR・S3・Secrets Manager・定期実行・CloudWatch・SSM の中継・GitHub の OIDC）と、構成 A・B の入口（`docs/aws/terraform.md`）。validate・mock の試験まで。本物の AWS では未実行
+- [x] Google 側の Workload Identity の設定も Terraform で書く（`envs/google`）
 - [ ] `.github/workflows/`：試験（済み）→ イメージ作成 → ECR → DB 移行 → ECS へデプロイ
 - [ ] 手順書：デプロイ・DB 移行・切替・切戻しの AWS 版（`docs/aws/` に足す）
 

@@ -1,0 +1,44 @@
+# 構成 B（Cloudflare なし：ALB + Cognito）。cognito.tfvars に写して値を入れる（git には入らない）。
+#   terraform plan -var-file=cognito.tfvars
+# Google の OAuth クライアントのシークレットは書かない：export TF_VAR_google_client_secret=...
+edge_mode       = "cognito"
+app_hostname    = "lb.example.co.jp"
+search_hostname = "lb-search.example.co.jp"
+route53_zone_id = "" # Route 53 で DNS を持つならゾーン ID。空なら検証のレコードを手で入れる
+
+cognito_domain_prefix = "legalbridge-login"
+google_client_id      = "<Google の OAuth クライアント ID>"
+# search_api_public_paths = ["/slack/*"]   # 機械が呼ぶ口が決まったら
+
+github_repository = "tatsuyakuramchi/legalbridge_GCP_AWS"
+notify_emails     = ["<通知先>"]
+
+# 最初は 0。ECR にイメージを入れてから 1
+v3_desired_count         = 0
+search_api_desired_count = 0
+
+# envs/google の出力
+google_wif_audience        = ""
+google_wif_service_account = ""
+
+# GCP 版の cloudbuild.yaml の代入変数と同じ値（_ADMIN_EMAILS → ADMIN_EMAILS など）
+v3_environment = {
+  ADMIN_EMAILS           = ""
+  LEGAL_EMAILS           = ""
+  REQUESTER_DOMAINS      = ""
+  READ_ONLY              = "false"
+  SLACK_MODE             = "off"
+  GMAIL_MODE             = "off"
+  CLOUDSIGN_MODE         = "off"
+  BACKLOG_MODE           = "off"
+  GOOGLE_DRIVE_FOLDER_ID = ""
+  DRIVE_IMPERSONATE_SA   = ""
+  GMAIL_DELEGATION_SA    = ""
+  PUBLIC_BASE_URL        = "https://lb.example.co.jp"
+}
+search_api_environment = {
+  DB_USER = "<search-api の読み取りロール>"
+}
+
+# 値を入れてから true（定期実行 7 本）
+jobs_enabled = false

@@ -1,0 +1,44 @@
+# 構成 A（Cloudflare あり：Cloudflare Tunnel + Access。ALB は VPC の中だけ）。cloudflare.tfvars に写して値を入れる。
+#   terraform plan -var-file=cloudflare.tfvars
+edge_mode       = "cloudflare"
+app_hostname    = "lb.example.co.jp"
+search_hostname = "lb-search.example.co.jp"
+
+# Cloudflare Access のチームのドメインとアプリの AUD タグ（ダッシュボードで作ったあと）
+cf_access_team_domain = "<チーム>.cloudflareaccess.com"
+cf_access_aud         = "<AUD タグ>"
+# cloudflared_image   = "cloudflare/cloudflared:<版>"   # 版を決めたら固定する
+
+
+github_repository = "tatsuyakuramchi/legalbridge_GCP_AWS"
+notify_emails     = ["<通知先>"]
+
+# 最初は 0。ECR にイメージを入れてから 1
+v3_desired_count         = 0
+search_api_desired_count = 0
+
+# envs/google の出力
+google_wif_audience        = ""
+google_wif_service_account = ""
+
+# GCP 版の cloudbuild.yaml の代入変数と同じ値（_ADMIN_EMAILS → ADMIN_EMAILS など）
+v3_environment = {
+  ADMIN_EMAILS           = ""
+  LEGAL_EMAILS           = ""
+  REQUESTER_DOMAINS      = ""
+  READ_ONLY              = "false"
+  SLACK_MODE             = "off"
+  GMAIL_MODE             = "off"
+  CLOUDSIGN_MODE         = "off"
+  BACKLOG_MODE           = "off"
+  GOOGLE_DRIVE_FOLDER_ID = ""
+  DRIVE_IMPERSONATE_SA   = ""
+  GMAIL_DELEGATION_SA    = ""
+  PUBLIC_BASE_URL        = "https://lb.example.co.jp"
+}
+search_api_environment = {
+  DB_USER = "<search-api の読み取りロール>"
+}
+
+# 値を入れてから true（定期実行 7 本）
+jobs_enabled = false
