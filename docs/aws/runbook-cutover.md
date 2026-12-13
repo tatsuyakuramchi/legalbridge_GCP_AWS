@@ -213,7 +213,7 @@ RUNTIME_PASSWORD="<legalbridge-v3-runtime-db-password の値>" \
 OUT=/dumps/cutover-$(date +%Y%m%d) /aws/initial-load.sh
 ```
 
-（search-api のために `public`・`legacy_v2` も写すなら `SCHEMAS="v3 lb_ops legacy_v2"` などを足す。0.1）
+（既定で `v3`・`lb_ops`・`legacy_v2` を写す。`legacy_v2` は search-api が読む旧表。元が `public` のままなら写らないので、先に元で 203 を流す。0.1）
 
 - [ ] 最後に「一致しました（N 表、M 行）」。合わなければ**止める**：GCP で書き込みが残っていた。3.3 を見直し、
       RDS のスキーマを消して（3.5）やり直す
@@ -224,7 +224,15 @@ OUT=/dumps/cutover-$(date +%Y%m%d) /aws/initial-load.sh
 スキーマを入れ直したので、v3 を読むロールの GRANT を流し直す（ランタイムロールは 3.6 が済ませている）。
 
 - [ ] 予備系の同期ロール：`infra/local/sql/backup_role.sql` の `GRANT`・`ALTER DEFAULT PRIVILEGES` の行（`CREATE ROLE` は初回だけ）
-- [ ] search-api のロールに v3 の権限を付けているなら、それも
+- [ ] search-api のロール：`legacy_v2` を読み書きできるように（`initial-load.sh` は権限を持ち込まない）
+
+  ```sql
+  GRANT USAGE, CREATE ON SCHEMA legacy_v2 TO "<search-api の DB ユーザー>";
+  GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA legacy_v2 TO "<search-api の DB ユーザー>";
+  GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA legacy_v2 TO "<search-api の DB ユーザー>";
+  ```
+
+  （search-api は起動時に `CREATE TABLE IF NOT EXISTS` を流すので `CREATE` も要る。v3 の権限も付けているなら、それも）
 
 ### 3.8 移行タスク
 

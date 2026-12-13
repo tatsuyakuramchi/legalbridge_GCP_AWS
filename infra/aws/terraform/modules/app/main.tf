@@ -35,6 +35,8 @@ locals {
       DB_NAME         = var.db.name
       AWS_REGION      = var.region
       V3_INTERNAL_URL = "http://legalbridge-v3:8080"
+      # search-api の SQL はスキーマ名を書かない。V1・V2 の旧表は 203_retire_v2_schema.sql で legacy_v2 に移した
+      PGOPTIONS = "-c search_path=legacy_v2,public"
     },
     local.db_ssl, var.edge_environment, var.google_wif, var.search_api.environment
   )

@@ -79,8 +79,8 @@ Cloud SQL の切替の時の中身は、消さずに名前を変えて残す（`
       （GCP 版の `main` に入っているか）。GCP の古い版のアプリは、新しい列・表のある DB でも動くことが多いが、
       列を消した・名前を変えた移行があれば動かない。迷ったら GCP の版を AWS と同じにしてから開ける（2.7）
 - [ ] **PostgreSQL のバージョン**：Cloud SQL が RDS と同じか新しいこと（`initial-load.sh` は先が古いと止まる）
-- [ ] search-api の表（`public`・`legacy_v2`）を AWS で書いていたなら、それも写し戻す範囲に入る（`SCHEMAS`）。
-      `public` は名前を変えて退けられないので、その場合は手で表ごとに入れ替える。始める前に相談する
+- [ ] search-api の表は `legacy_v2` にある（既定で写し戻す）。Cloud SQL の本番がまだ `public` のままだと、写し戻した
+      `legacy_v2` と古い `public` の両方ができる。その場合は 2.4 の前に Cloud SQL で 203 を流して `public` を空にしておく
 
 ### 2.2 告知と AWS の書き込みを止める（ops-aws）
 
@@ -112,6 +112,7 @@ GCP の書き込みは切替から止まったまま（READ_ONLY・定期実行�
 SELECT current_setting('cloudsql.iam_authentication', true) IS NOT NULL AS cloudsql, current_user;  -- t なら Cloud SQL
 ALTER SCHEMA v3     RENAME TO v3_before_rollback_YYYYMMDD;
 ALTER SCHEMA lb_ops RENAME TO lb_ops_before_rollback_YYYYMMDD;
+ALTER SCHEMA legacy_v2 RENAME TO legacy_v2_before_rollback_YYYYMMDD;   -- 無ければ飛ばす
 ```
 
 （日付は今日に置き換える。退けた中身は 2 週間ほど残し、落ち着いてから `DROP SCHEMA … CASCADE`）
@@ -132,7 +133,9 @@ OUT=/dumps/rollback-$(date +%Y%m%d) /aws/initial-load.sh
 ### 2.6 Cloud SQL のロールの権限
 
 - [ ] 予備系の同期ロール：`infra/local/sql/backup_role.sql` の `GRANT`・`ALTER DEFAULT PRIVILEGES` の行
-- [ ] search-api のロールに v3 の権限を付けていたなら、それも
+- [ ] search-api のロール：`legacy_v2` の権限（`runbook-cutover.md` 3.7 と同じ GRANT）。v3 の権限も付けていたなら、それも
+- [ ] GCP の search-api に `PGOPTIONS=-c search_path=legacy_v2,public` が入っている（旧表が `legacy_v2` にあるため。
+      `gcloud run services update <search-api> --region=$R --update-env-vars="PGOPTIONS=-c search_path=legacy_v2,public"`）
 
 ### 2.7 GCP を開ける（Cloud Shell）
 

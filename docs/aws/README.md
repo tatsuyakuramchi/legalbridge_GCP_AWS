@@ -159,7 +159,7 @@ GCP 版の `infra/v3/203_retire_v2_schema.sql` は `public` の旧表を `legacy
 
 拡張機能をそろえる → `v3` と `lb_ops` を `pg_dump -Fc`（元は読み取り専用）→ ランタイムロールが無ければ作る →
 `pg_restore` → `003_grants.sql` → `ANALYZE` → 表ごとの行数を元と先で突き合わせる（1 つでも違えば失敗）。
-先に同じスキーマがあれば上書きせずに止まる。search-api が `public`・`legacy_v2` を読むなら `SCHEMAS` に足す（4 章）。
+先に同じスキーマがあれば上書きせずに止まる。既定で `legacy_v2`（search-api が読む旧表）も写す（元に無ければ飛ばす。4 章）。
 両方へ届く ops-aws コンテナ（Cloud SQL Auth Proxy と SSM の両方が入っている）で流すのが楽。
 その後、移行タスクを 1 回流して「今回 0 本」で終わることを確かめる。同期用の読み取りロール
 （`infra/local/sql/backup_role.sql`）も RDS で流す。
@@ -200,7 +200,7 @@ GCP 版の `infra/v3/203_retire_v2_schema.sql` は `public` の旧表を `legacy
 - [x] Google の SA 鍵は発行しない → Workload Identity 連携
 - [ ] AWS アカウントを作る（管理者・請求先・ルートの MFA）
 - [ ] 移行後も残す GCP プロジェクト（Workload Identity プール・SA・Cognito 用の OAuth クライアントを置く）
-- [ ] search-api が読んでいる表と、本番の `public`・`legacy_v2` の状態
+- [ ] search-api が読んでいる表と、本番の `public`・`legacy_v2` の状態（2026-12-13：ローカルは 203 を流して `legacy_v2` へ 21 個移した。Cloud SQL の本番は未確認）
 - [ ] ドメインと DNS の管理先、RDS を Multi-AZ にするか
 - [ ] Cloud SQL の PostgreSQL のバージョン・DB の大きさ・使っている拡張機能
 
