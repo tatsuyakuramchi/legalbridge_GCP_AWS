@@ -22,3 +22,19 @@ jobs:
       - run: npm run typecheck:v3
       - run: npm run test:v3:ci
       - run: npm run build:v3
+
+  search-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/search-api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: services/search-api/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit

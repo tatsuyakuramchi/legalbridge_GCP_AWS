@@ -1,18 +1,19 @@
 # infra/aws
 
-V3 を AWS で動かすためのインフラ定義の置き場。道具（Terraform か CDK か）は
-`docs/aws/README.md` のフェーズ 0 で決める。決まるまでは、ここに置く予定の形だけを書いておく。
+V3 と search-api を AWS で動かすためのインフラ定義の置き場。道具は **Terraform**（2026-12-13 決定）。
+まだ中身は無く、置く予定の形だけを書いておく。
 
 ```
 infra/aws/
   modules/
     network/      VPC・サブネット（公開・非公開）・NAT・VPC エンドポイント
     database/     RDS for PostgreSQL・パラメータグループ・バックアップ・PITR
-    app/          ECR・ECS クラスタ・タスク定義・サービス・ロール・ロググループ
+    app/          ECR・ECS クラスタ・タスク定義・サービス（V3・search-api）・タスクロール・ロググループ
     secrets/      Secrets Manager（DB パスワード・Webhook の共有シークレット・連携の資格情報・Google の SA 鍵）
     jobs/         EventBridge Scheduler（定期実行 7 本）・API 送信先・接続
     storage/      S3（予備系の写し・DB の書き出し・最終バックアップ）
     monitoring/   CloudWatch のアラーム 5 本・合成監視（/health）
+    google-wif/   Google 側：Workload Identity プール・AWS プロバイダ・SA へのなりすまし権限（google プロバイダ）
     edge-cloudflare/  構成 A：ALB（Cloudflare の IP だけ許可）・Cloudflare Access のアプリと方針
     edge-cognito/     構成 B：ALB（WAF）・Cognito のユーザープールと Google の IdP・リスナールール
   envs/

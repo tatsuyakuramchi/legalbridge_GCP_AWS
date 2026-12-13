@@ -1,10 +1,11 @@
 # legalbridge_GCP_AWS
 
-LegalBridge V3（`apps/legalbridge-v3`）を AWS へ移植するためのリポジトリ。
+LegalBridge V3（`apps/legalbridge-v3`）と search-api（`services/search-api`）を AWS へ移植するためのリポジトリ。
 GCP 版（`tatsuyakuramchi/legalbridge_GCP_V2`）の履歴をそのまま引き継いでおり、
 GCP 版の `main` を `upstream` として取り込み続ける。
 
-計画と進み具合は `docs/aws/README.md`。インフラは `infra/aws/`。
+計画と進み具合は `docs/aws/README.md`。インフラは `infra/aws/`（Terraform）。
+search-api は V1 のリポジトリ（`LegalBridge_AI_GCP` の `release/api`）から写したもので、履歴は無い。
 
 ## 2 つの構成を両方作る
 
@@ -15,6 +16,9 @@ GCP 版の `main` を `upstream` として取り込み続ける。
 
 DB（RDS for PostgreSQL）・ECS Fargate・Secrets Manager・EventBridge Scheduler・
 CloudWatch・S3 は両方で共通。違うのは入口とログインの確かめ方だけにする。
+
+Google（Drive・Gmail・Sheets）は、SA の鍵を発行できないので **Workload Identity 連携**で使う。
+ECS のタスクロールを Google に渡して SA になりすます。鍵ファイルを前提にした作りを足さないこと。
 
 ## 守ること
 
@@ -35,6 +39,8 @@ npm ci
 npm run typecheck:v3
 npm run test:v3        # 2026-12-13 時点で 2889 件すべて合格
 npm run build:v3
+
+cd services/search-api && npm ci && npx tsc --noEmit   # search-api は別に入れる
 ```
 
 ## GCP 版の変更を取り込む
