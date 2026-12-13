@@ -3,6 +3,9 @@
 本番を GCP（Cloud Run・Cloud SQL）から AWS（ECS・RDS）へ移す手順。**練習（2 回）→ 前日 → 当日 → 切替後**の順。
 構成 A（Cloudflare）・B（Cognito）で違うところは、その都度書く。
 
+**データの元は PC のローカル DB（予備系）**（2026-12-13 決定：ローカルが一番新しい）。Cloud SQL からは写さない。
+GCP（Cloud Run・Cloud SQL）は、書き込みと定期実行を止めて、そのまま残す。
+
 作業する場所（ops-aws コンテナ）と名前の一覧は `runbook-deploy.md` 0 章。戻すときは `runbook-rollback.md`。
 
 > **まだ一度も通していない手順**（2026-12-13 時点）。練習で違ったところを、その場でこの手順書に直す。
@@ -12,19 +15,22 @@
 
 ## 0. 考え方
 
-- **切替 = データを 1 回だけ写し、利用者の行き先を替える。** 両方へ同時に書く期間は作らない
-- GCP 側は消さずに**読み取り専用で残す**（見るだけはできる。いざというときの戻り先）
-- 書き込みが止まっている時間（当日 3.2 から 3.10 まで）は、練習で測った時間＋余裕。DB が数 GB までなら 1〜2 時間の見込み
-- **戻れる点**：AWS で書き込みを始める（3.10）までは、GCP の読み取り専用を解くだけで戻れる（`runbook-rollback.md` 1 章）。
-  それより後は、AWS で書いた分を GCP へ写し戻す（同 2 章）
+- **切替 = ローカルの中身を 1 回だけ RDS へ写し、利用者の行き先を替える。** 両方へ同時に書く期間は作らない
+- ローカル（予備系）は消さずに**読み取り専用で残す**（いざというときの戻り先）。GCP も読み取り専用のまま残す
+- ローカルが予備系で書き込み中（`ops backup-begin` の後）でもそのまま写せる。記録の引き金は写さない。
+  id（10 億番台）と予備系で振った文書番号（9000 番台）はそのまま写り、AWS では本番の連番がそれを数えずに続く
+- 書き込みが止まっている時間（当日 3.2 から 3.10 まで）は、練習で測った時間＋余裕。DB が数 GB までなら 1 時間ほどの見込み
+- **戻れる点**：AWS で書き込みを始める（3.10）までは、ローカルの読み取り専用を解くだけで戻れる（`runbook-rollback.md` 1 章）。
+  それより後は、AWS で書いた分をローカルへ写し戻す（同 2 章）
 
 ## 0.1 始める前に決まっていること（足りなければ日を決めない）
 
 - [ ] 構成 A・B のどちらで出すか（`README.md` 5 章の G2）
-- [ ] **search-api が読むスキーマ**：本番で `infra/v3/203_retire_v2_schema.sql` を流したか。読む表が `public`・`legacy_v2` にあるなら、
-      写す範囲（`SCHEMAS`）に足す（`README.md` 4 章）
-- [ ] **RDS の PostgreSQL のメジャーバージョンを Cloud SQL と同じにした**（`db_engine_version`）。
-      写し戻しは「先が元より新しいか同じ」でしか流せない。RDS の方が新しいと、切戻し（2 章）ができない
+- [ ] **GCP の本番に、ローカルに無い書き込みが無い**（3.3 の確かめ方）。あれば、写す前にローカルへ取り込む方法を相談する
+- [ ] **search-api の旧表（`legacy_v2`）の鮮度**：ローカルは 203 を流して `legacy_v2` にある（2026-12-13）。GCP の search-api が
+      Cloud SQL の `public` に書き続けているなら、ローカルの `legacy_v2` は古い。そのときは旧表だけ Cloud SQL から写す（3.6 の 2 回目）
+- [ ] **RDS の PostgreSQL のメジャーバージョン**がローカル（17）と同じ（`db_engine_version` の既定 17）。
+      写し戻しは「先が元より新しいか同じ」でしか流せない
 - [ ] search-api を呼んでいるもの（GAS・admin-ui・Slack アプリ）の宛先の一覧と、変える人
 - [ ] 当日の作業者 2 人（打つ人・読み上げて確かめる人）と、利用者への告知
 
@@ -87,11 +93,11 @@ search-api のロールと、予備系の同期のロール（`infra/local/sql/b
 
 ### 1.5 練習（2 回。本番を止めずに）
 
-本番は動いたまま写すので、行数の突き合わせが合わないことがある（書き込みのあった表だけ）。練習ではそれでよい。
-**夜など書き込みの少ない時間に**流すと合いやすい。時間を測る。
+ローカルは動いたまま写す。**夜など書き込みの少ない時間に**流すと行数が合いやすい。時間を測る。
 
-1. ops-aws の中で、両方への口を張る（2 章「口の張り方」）
-2. `initial-load.sh` を流す（当日 3.6 と同じ。`RUNTIME_PASSWORD` を付ける）。**かかった時間を控える**
+1. ops-aws の中で、RDS への口を張る（2 章「口の張り方」）
+2. `initial-load.sh` を流す（当日 3.6 と同じ。`RUNTIME_PASSWORD` を付ける）。**かかった時間を控える**。
+   ローカルで書いている最中なら行数が合わないことがある（練習ではそれでよい）
 3. 移行タスクを流し、「今回 0 本」で終わることを確かめる（`runbook-migrate.md` 3.1）
 4. `v3_desired_count = 1`・`search_api_desired_count = 1` で apply → Actions で deploy-aws を手で流す
 5. 画面で確かめる：ログイン（構成 A は Cloudflare Access、B は Cognito）・役割（管理者・法務・依頼者）・主な一覧・
@@ -113,23 +119,27 @@ search-api のロールと、予備系の同期のロール（`infra/local/sql/b
 
 ## 2. 口の張り方（練習・当日・切戻しで共通）
 
-ops-aws の中で（`runbook-deploy.md` 0 章）。Cloud SQL は Auth Proxy で 5433 に、RDS は SSM で 5434 に張る。
-Cloud SQL の認証は予備系と同じ `keys/adc.json`（`docker compose run --rm login` で作ったもの）。
+ops-aws の中で（`runbook-deploy.md` 0 章）。
+
+| 相手 | 届き方 | 宛先 |
+|---|---|---|
+| ローカル DB | 同じ docker compose の中なので張らなくてよい | `db:5432`、`postgres`、パスワードは中の `$PGPASSWORD`（`.env` の `LOCAL_DB_PASSWORD`） |
+| RDS | SSM のポート転送 | `127.0.0.1:5434` |
+| Cloud SQL（要るときだけ：3.3 の確かめ・旧表を Cloud SQL から写すとき） | Cloud SQL Auth Proxy（認証は予備系と同じ `keys/adc.json`） | `127.0.0.1:5433` |
 
 ```bash
-cloud-sql-proxy --credentials-file=/keys/adc.json --quota-project legalbridge-488506 --port 5433 \
-  legalbridge-488506:asia-northeast1:legalbridge-db > /tmp/proxy.log 2>&1 &
 aws ssm start-session --target "$SSM_TARGET" --document-name AWS-StartPortForwardingSessionToRemoteHost \
   --parameters "host=$RDS_HOST,portNumber=5432,localPortNumber=5434" > /tmp/ssm.log 2>&1 &
-sleep 5; pg_isready -h 127.0.0.1 -p 5433; pg_isready -h 127.0.0.1 -p 5434     # どちらも accepting connections
-
-# パスワード（画面に出さない）
-read -rsp "Cloud SQL の postgres のパスワード: " CSQL_PW; echo
+sleep 5; pg_isready -h 127.0.0.1 -p 5434; pg_isready -h db -p 5432           # どちらも accepting connections
 RDS_PW=$(aws secretsmanager get-secret-value --secret-id "<rds_master_user_secret_arn>" --query SecretString --output text | jq -r .password)
+
+# Cloud SQL が要るときだけ
+cloud-sql-proxy --credentials-file=/keys/adc.json --quota-project legalbridge-488506 --port 5433 \
+  legalbridge-488506:asia-northeast1:legalbridge-db > /tmp/proxy.log 2>&1 &
+read -rsp "Cloud SQL の postgres のパスワード: " CSQL_PW; echo
 ```
 
 `SSM_TARGET`・`RDS_HOST` は `.env`（`terraform output ssm_target`・`rds_endpoint`）。Proxy のトークンは約 1 時間で切れる。
-長い作業の前に張り直す（`kill %1; cloud-sql-proxy …`）。
 
 ---
 
@@ -139,9 +149,9 @@ RDS_PW=$(aws secretsmanager get-secret-value --secret-id "<rds_master_user_secre
 
 ### 3.0 前日まで
 
-- [ ] 利用者へ告知（止まる時間・新しい URL・その間は GCP は見るだけ）
-- [ ] **コードをそろえる**：GCP の本番で動いている版（`gcloud run services describe legalbridge-v3 … --format='value(metadata.labels.git-sha)'`）
-      を AWS の `main` に取り込み済みで、AWS でもデプロイ済み（同じ版の移行が当たっていること）
+- [ ] 利用者へ告知（止まる時間・新しい URL）
+- [ ] **コードをそろえる**：ローカルの app を作った版（PC の `legalbridge_GCP_V2` の `git log -1`）を AWS の `main` に取り込み済みで、
+      AWS でもデプロイ済み。ローカルの DB も同じ版の移行が当たっている（`docker compose run --rm ops upgrade` を済ませてある）
 - [ ] GCP のデプロイを止める：Cloud Build のトリガー `legalbridge-v3-deploy` を無効にする（コンソール。リージョンは global）。
       以後、GCP 版の `main` に入れても GCP には出ない（GCP のデプロイは `READ_ONLY` を `_READ_ONLY` の値で上書きするので、
       走ると 3.3 の読み取り専用が外れる）
@@ -153,7 +163,7 @@ RDS_PW=$(aws secretsmanager get-secret-value --secret-id "<rds_master_user_secre
 
 - [ ] 開始の告知（Slack など）
 
-### 3.2 GCP の定期実行を止める（Cloud Shell）
+### 3.2 GCP の定期実行を止める（Cloud Shell。GCP が動いていれば）
 
 **止める前の状態を控える**（戻すときに、動いていたものだけを戻すため）。
 
@@ -165,9 +175,21 @@ awk '$2=="ENABLED"{print $1}' ~/scheduler-before-cutover.txt | grep -E '^legalbr
 gcloud scheduler jobs list --location=$R --project=$P --format='value(name.basename(), state)'   # PAUSED になったこと
 ```
 
-### 3.3 GCP の書き込みを止める（Cloud Shell）
+### 3.3 書き込みを止める（ローカルと GCP）
+
+**ローカル**（PC の PowerShell、`infra\local` で）：`.env` を `READ_ONLY=true` にして
+
+```powershell
+docker compose up -d app
+```
+
+- [ ] ローカルの画面に「読み取り専用」が出る
+
+**GCP**（Cloud Shell）：今の値を控えてから止める（戻すとき、元の値に戻す）。
 
 ```bash
+gcloud run services describe legalbridge-v3 --region=$R --project=$P --format=json \
+  | jq -r '.spec.template.spec.containers[0].env[] | select(.name=="READ_ONLY") | .value' | tee ~/readonly-before-cutover.txt
 gcloud run services update legalbridge-v3 --region=$R --project=$P --update-env-vars=READ_ONLY=true
 ```
 
@@ -179,14 +201,23 @@ ALTER ROLE "<search-api の DB ユーザー>" SET default_transaction_read_only 
 
 そのあと search-api に新しいリビジョンを作り、つなぎ直させる（`gcloud run services update <search-api> --region=$R --update-env-vars=CUTOVER=$(date +%s)`）。
 
-- [ ] V3 の画面で「読み取り専用」が出る（Cloud Run の URL で開いて確かめる）
-- [ ] 書いている接続が無い：`SELECT usename, state, left(query, 60) FROM pg_stat_activity WHERE datname = 'legalbridge' AND state <> 'idle';`
+- [ ] GCP の V3 の画面で「読み取り専用」が出る
 
-### 3.4 Cloud SQL のバックアップ（Cloud Shell）
+**GCP にローカルより新しい書き込みが無いか**（0.1）。Cloud SQL（5433）とローカル（`db`）の両方で流し、Cloud SQL の方が新しくないこと：
 
-```bash
-gcloud sql backups create --instance=legalbridge-db --project=$P --description="before-aws-cutover"
+```sql
+SELECT max(occurred_at) AS last_event, count(*) FILTER (WHERE occurred_at > now() - interval '30 days') AS last_30d
+  FROM v3.audit_events WHERE actor NOT LIKE 'sql:%';
 ```
+
+ローカルが予備系で書き込み中なら、`docker compose run --rm ops backup-status` の「写しの時点」より後に、Cloud SQL で
+画面からの書き込み（`audit_events`）が無いこと。あれば**止める**（写すとその分が失われる）。
+
+### 3.4 バックアップ
+
+- ローカル：3.6 が取る `load.dump` がそのままバックアップになる（`infra\local\dumps\cutover-…`）。ローカルの DB 自体も触らない
+- Cloud SQL（Cloud Shell。GCP を残すので念のため）：
+  `gcloud sql backups create --instance=legalbridge-db --project=$P --description="before-aws-cutover"`
 
 ### 3.5 RDS の練習のスキーマを消す（ops-aws。2 章の口を張ってから）
 
@@ -201,22 +232,35 @@ PGPASSWORD="$RDS_PW" psql "host=127.0.0.1 port=5434 dbname=legalbridge user=post
 
 ```bash
 PGPASSWORD="$RDS_PW" psql "host=127.0.0.1 port=5434 dbname=legalbridge user=postgres_admin sslmode=verify-ca sslrootcert=/etc/ssl/certs/rds-global-bundle.pem" \
-  -c "DROP SCHEMA IF EXISTS v3 CASCADE" -c "DROP SCHEMA IF EXISTS lb_ops CASCADE"
+  -c "DROP SCHEMA IF EXISTS v3 CASCADE" -c "DROP SCHEMA IF EXISTS lb_ops CASCADE" -c "DROP SCHEMA IF EXISTS legacy_v2 CASCADE"
 ```
 
 ### 3.6 データを写す（ops-aws）
 
+**1 回目：ローカル → RDS**（`v3`・`lb_ops`・`legacy_v2`）
+
 ```bash
-SRC_HOST=127.0.0.1 SRC_PORT=5433 SRC_USER=postgres SRC_PASSWORD="$CSQL_PW" SRC_SSLMODE=disable \
+SRC_HOST=db SRC_PORT=5432 SRC_USER=postgres SRC_PASSWORD="$PGPASSWORD" SRC_SSLMODE=disable \
 DST_HOST=127.0.0.1 DST_PORT=5434 DST_USER=postgres_admin DST_PASSWORD="$RDS_PW" DST_SSLMODE=verify-ca \
 RUNTIME_PASSWORD="<legalbridge-v3-runtime-db-password の値>" \
 OUT=/dumps/cutover-$(date +%Y%m%d) /aws/initial-load.sh
 ```
 
-（既定で `v3`・`lb_ops`・`legacy_v2` を写す。`legacy_v2` は search-api が読む旧表。元が `public` のままなら写らないので、先に元で 203 を流す。0.1）
+旧表を Cloud SQL から取る（0.1）なら、1 回目を `SCHEMAS="v3 lb_ops"` にする。
 
-- [ ] 最後に「一致しました（N 表、M 行）」。合わなければ**止める**：GCP で書き込みが残っていた。3.3 を見直し、
+- [ ] 最後に「一致しました（N 表、M 行）」。合わなければ**止める**：ローカルで書き込みが残っていた。3.3 を見直し、
       RDS のスキーマを消して（3.5）やり直す
+- [ ] 予備系で書き込み中なら「予備系の記録の引き金 N 個は入れない」「予備系の記録 …の分も含めて写す」と出る（正しい）
+
+**2 回目（旧表を Cloud SQL から取るときだけ）：Cloud SQL → RDS**（`legacy_v2`）。先に Cloud SQL で 203 を流して
+`public` の旧表を `legacy_v2` に移す（`infra/v3/203_retire_v2_schema.sql`。お試し → `dry := false`。GCP の search-api には
+`PGOPTIONS=-c search_path=legacy_v2,public` を入れる）。そのあと：
+
+```bash
+SRC_HOST=127.0.0.1 SRC_PORT=5433 SRC_USER=postgres SRC_PASSWORD="$CSQL_PW" SRC_SSLMODE=disable \
+DST_HOST=127.0.0.1 DST_PORT=5434 DST_USER=postgres_admin DST_PASSWORD="$RDS_PW" DST_SSLMODE=verify-ca \
+SCHEMAS=legacy_v2 OUT=/dumps/cutover-legacy-$(date +%Y%m%d) /aws/initial-load.sh
+```
 - [ ] 取ったファイル（`/dumps/cutover-…/load.dump`）は PC の `infra/local/dumps/` に残る。切替が落ち着くまで消さない
 
 ### 3.7 RDS のロールの権限
@@ -250,11 +294,11 @@ OUT=/dumps/cutover-$(date +%Y%m%d) /aws/initial-load.sh
 ### 3.10 確かめる（ここが戻れる点）
 
 - [ ] ログイン・役割（管理者・法務・依頼者の 3 人で）
-- [ ] 主な一覧の件数が GCP と同じ（案件・文書・取引先など。GCP は読み取り専用で開ける）
+- [ ] 主な一覧の件数がローカルと同じ（案件・文書・取引先など。ローカルは読み取り専用で開ける）
 - [ ] PDF を 1 枚作る・Drive に保存される
 - [ ] 影響の小さい書き込みを 1 回（自分宛てのメモ・テスト用の下書きなど）
 
-**ここで決める。** 通らなければ `runbook-rollback.md` 1 章（GCP の読み取り専用を解くだけ）。
+**ここで決める。** 通らなければ `runbook-rollback.md` 1 章（ローカルの読み取り専用を解くだけ）。
 通ったら、ここから先は AWS に書き込みが入る。
 
 ### 3.11 外から届く口を AWS へ
@@ -267,6 +311,8 @@ Slack・資料アップロードのリンク・CloudSign の webhook は、今�
 Cloud Shell で：
 
 ```bash
+gcloud run services describe legalbridge-v3-gateway --region=$R --project=$P --format=json \
+  | jq -r '.spec.template.spec.containers[0].env[] | select(.name=="UPSTREAM") | .value' | tee ~/gateway-upstream-before.txt
 gcloud run services update legalbridge-v3-gateway --region=$R --project=$P --update-env-vars=UPSTREAM=https://<app_hostname>
 ```
 
@@ -297,9 +343,17 @@ gcloud run services update legalbridge-v3-gateway --region=$R --project=$P --upd
 - [ ] アラーム（`LB-PROD-*`）が鳴っていない。メールの購読を承認してある
 - [ ] Gmail の取込（30 分ごと）で新しい依頼が入る
 - [ ] search-api を呼んでいるもの（GAS・admin-ui）の宛先を `https://<search_hostname>` に替えた
-- [ ] 予備系（PC）の `.env` を `SYNC_MODE=ssm` にし、`docker compose run --rm ops-aws sync` が通る
+- [ ] ローカルは**読み取り専用のまま触らない**（切戻しの戻り先。`runbook-rollback.md` 2 章）
 
 ### 1〜2 週間後
+
+- [ ] ローカルへ戻す見込みが無いと決めたら、ローカルを AWS の写しに切り替える：
+  1. 予備系で書き込み中だったなら記録を閉じる：`docker compose run --rm ops backup-close discard`
+     （「捨てる」と出るが、その分は AWS に写してある。GCP へ持ち帰るものは無い）
+  2. ローカルの app は手元の DB（`standby`）を見たままにする（`docker compose run --rm ops target` で確かめる。
+     `primary` は GCP の Cloud SQL を指すので使わない）
+  3. `.env` を `SYNC_MODE=ssm`・`SSM_TARGET`・`RDS_HOST`・`RDS_PORT` にし、`docker compose run --rm ops-aws sync`
+     （ローカルの v3 が AWS の中身で入れ替わる）
 
 - [ ] Slack・CloudSign の宛先を AWS に直接向ける（3.11 の「口を経由できないとき」と同じ）。新しく配るリンクは
       `PUBLIC_BASE_URL` で既に AWS を指している

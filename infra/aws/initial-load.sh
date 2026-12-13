@@ -29,6 +29,11 @@
 #   JOBS             pg_restore の並列数（既定 4）
 #
 # 先に同じ名前のスキーマがあれば止まる（上書きしない）。やり直すときは先のスキーマを消してから。
+#
+# 元が予備系（PC のローカル DB）でもよい。予備系で書いている間（ops backup-begin の後）は、v3 の表に
+# 記録の引き金（zz_backup_capture。関数は v3 の外の backup スキーマ）が付いている。先では要らず、
+# 関数も無いので、その引き金だけを入れずに戻す（元は変えない）。id は 10 億番台、予備系で振った
+# 文書番号は 9000 番台のまま写る（本番の連番はそれを数えずに続く。core/numbering.ts）。
 # =====================================================================
 set -euo pipefail
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -115,6 +120,18 @@ src pg_dump -Fc --no-owner --no-privileges "${nargs[@]}" -f "$OUT/load.dump" || 
 sha256sum "$OUT/load.dump" > "$OUT/SHA256SUMS"
 log "  $(du -h "$OUT/load.dump" | cut -f1)"
 
+# 予備系の記録の引き金は入れない（上の説明）。それ以外は全部入れる。
+pg_restore -l "$OUT/load.dump" > "$OUT/restore.list"
+skipped=$(grep -cE ' TRIGGER [a-z_0-9]+ [^ ]+ zz_backup_capture ' "$OUT/restore.list" || true)
+if [ "${skipped:-0}" -gt 0 ]; then
+  sed -i -E 's/^([^;]*; [0-9]+ [0-9]+ TRIGGER [a-z_0-9]+ [^ ]+ zz_backup_capture .*)$/;\1/' "$OUT/restore.list"
+  log "  予備系の記録の引き金 ${skipped} 個は入れない（元は予備系で書き込み中）"
+  open_session=$(src psql -X -Atq -c "SELECT id || '（' || to_char(started_at, 'YYYY-MM-DD HH24:MI') || ' から、変更 ' ||
+                   (SELECT count(*) FROM backup.changes c WHERE c.session_id = s.id) || ' 件）'
+                   FROM backup.sessions s WHERE closed_at IS NULL ORDER BY id DESC LIMIT 1" 2>/dev/null || true)
+  [ -z "$open_session" ] || log "  予備系の記録 $open_session の分も含めて写す（GCP の本番には入っていない）"
+fi
+
 log "3. 先へ入れる"
 if [ -z "$(dst psql -X -Atq -c "SELECT 1 FROM pg_roles WHERE rolname = 'legalbridge_v3_runtime'")" ]; then
   [ -n "${RUNTIME_PASSWORD:-}" ] || die "先に legalbridge_v3_runtime がありません。RUNTIME_PASSWORD を渡す（作ります）"
@@ -122,7 +139,7 @@ if [ -z "$(dst psql -X -Atq -c "SELECT 1 FROM pg_roles WHERE rolname = 'legalbri
     <<< "SELECT format('CREATE ROLE legalbridge_v3_runtime LOGIN PASSWORD %L', :'pw') \gexec"
   log "  legalbridge_v3_runtime を作りました"
 fi
-dst pg_restore --no-owner --no-privileges --exit-on-error -j "$JOBS" -d "$DST_DB" "$OUT/load.dump" \
+dst pg_restore --no-owner --no-privileges --exit-on-error -j "$JOBS" -L "$OUT/restore.list" -d "$DST_DB" "$OUT/load.dump" \
   || die "pg_restore が失敗しました（先のスキーマを消してからやり直す）"
 
 log "4. 権限と統計"

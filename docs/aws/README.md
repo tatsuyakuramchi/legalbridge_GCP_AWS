@@ -157,6 +157,9 @@ GCP 版の `infra/v3/203_retire_v2_schema.sql` は `public` の旧表を `legacy
 
 ### 切替のとき 1 回だけ：Cloud SQL → RDS（`infra/aws/initial-load.sh`）
 
+**写す元は PC のローカル DB（予備系）**（2026-12-13 決定：ローカルが一番新しい）。予備系で書き込み中でも写せる
+（記録の引き金 `zz_backup_capture` は入れない。id・予備系の文書番号はそのまま）。手順は `runbook-cutover.md`。
+
 拡張機能をそろえる → `v3` と `lb_ops` を `pg_dump -Fc`（元は読み取り専用）→ ランタイムロールが無ければ作る →
 `pg_restore` → `003_grants.sql` → `ANALYZE` → 表ごとの行数を元と先で突き合わせる（1 つでも違えば失敗）。
 先に同じスキーマがあれば上書きせずに止まる。既定で `legacy_v2`（search-api が読む旧表）も写す（元に無ければ飛ばす。4 章）。
