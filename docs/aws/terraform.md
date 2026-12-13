@@ -92,6 +92,8 @@
 
 ## 6. GitHub Actions のデプロイ（`.github/workflows/deploy-aws.yml`）
 
+普段の運用（手で流す・止める・設定を変える・戻す・失敗したとき）は `runbook-deploy.md`。
+
 Cloud Build（`infra/v3/cloudbuild.yaml`）と同じ順に進める。
 
 1. `ci`（試験・型・ビルド・search-api・Terraform）が **main への push で通った**ら動く（`workflow_run`）。手でも動かせる

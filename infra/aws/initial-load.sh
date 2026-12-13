@@ -19,6 +19,9 @@
 #   DST_HOST DST_PORT DST_DB DST_USER DST_PASSWORD     先（RDS のマスターユーザー）
 #   DST_SSLMODE      既定 verify-full。トンネル越し（127.0.0.1）なら verify-ca（名前は合わないので CA だけ確かめる）
 #   DST_SSLROOTCERT  既定 /etc/ssl/certs/rds-global-bundle.pem
+#   SRC_SSLMODE      元の SSL（既定は libpq の既定 = prefer）。切戻しで RDS → Cloud SQL に使うときは
+#                    元が RDS なので verify-ca（トンネル越し）、先は Cloud SQL Auth Proxy なので DST_SSLMODE=disable
+#   SRC_SSLROOTCERT  既定は DST_SSLROOTCERT と同じ
 #   RUNTIME_PASSWORD legalbridge_v3_runtime を作るときのパスワード（既にあれば使わない）
 #   SCHEMAS          写すスキーマ（既定 "v3 lb_ops"）。search-api が public・legacy_v2 を読むなら足す
 #   OUT              取ったファイルの置き場（既定 ./initial-load-<時点>）
@@ -45,11 +48,16 @@ V3="${V3:-$HERE/../v3}"
 for s in $SCHEMAS; do [[ "$s" =~ ^[a-z_][a-z0-9_]*$ ]] || die "スキーマ名の形が違います: $s"; done
 [ -f "$V3/003_grants.sql" ] || die "$V3/003_grants.sql がありません（V3= で infra/v3 を指す）"
 case "$DST_SSLMODE" in verify-*) [ -f "$DST_SSLROOTCERT" ] || die "RDS の CA 束がありません: $DST_SSLROOTCERT" ;; esac
+SRC_SSLMODE="${SRC_SSLMODE:-${PGSSLMODE:-prefer}}"
+SRC_SSLROOTCERT="${SRC_SSLROOTCERT:-$DST_SSLROOTCERT}"
+case "$SRC_SSLMODE" in verify-*) [ -f "$SRC_SSLROOTCERT" ] || die "元の CA 束がありません: $SRC_SSLROOTCERT" ;; esac
 
 # 元は読むだけ。先は SSL で。接続は関数に閉じ込め、PG* の環境変数を外へ漏らさない。
-src() { PGHOST="$SRC_HOST" PGPORT="$SRC_PORT" PGDATABASE="$SRC_DB" PGUSER="$SRC_USER" PGPASSWORD="$SRC_PASSWORD" \
-        PGOPTIONS="-c default_transaction_read_only=on" "$@"; }
 # CA 束は verify-* のときだけ渡す（require に CA 束を渡すと libpq は証明書まで確かめる）。
+src_ca=""; case "$SRC_SSLMODE" in verify-*) src_ca="$SRC_SSLROOTCERT" ;; esac
+src() { PGHOST="$SRC_HOST" PGPORT="$SRC_PORT" PGDATABASE="$SRC_DB" PGUSER="$SRC_USER" PGPASSWORD="$SRC_PASSWORD" \
+        PGSSLMODE="$SRC_SSLMODE" PGSSLROOTCERT="${src_ca:-${PGSSLROOTCERT:-}}" \
+        PGOPTIONS="-c default_transaction_read_only=on" "$@"; }
 dst_ca=""; case "$DST_SSLMODE" in verify-*) dst_ca="$DST_SSLROOTCERT" ;; esac
 dst() { PGHOST="$DST_HOST" PGPORT="$DST_PORT" PGDATABASE="$DST_DB" PGUSER="$DST_USER" PGPASSWORD="$DST_PASSWORD" \
         PGSSLMODE="$DST_SSLMODE" PGSSLROOTCERT="${dst_ca:-${PGSSLROOTCERT:-}}" "$@"; }

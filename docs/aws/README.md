@@ -6,6 +6,8 @@ GCP（Cloud Run・Cloud SQL）で動いている V3 と search-api を、AWS（E
 - 起点：GCP 版 `main` の `f39f9d84`（2026-12-12）。履歴ごと引き継いだ
 - 起点の確認：`typecheck:v3` 通過、`test:v3` 2889 件すべて合格、`build:v3` 成功（2026-12-13）
 - 移植計画の全体（費用・リスク・切替手順）は claude.ai の計画書にある。ここには作業に要ることだけを書く
+- 手順書：デプロイ `runbook-deploy.md`・DB 移行 `runbook-migrate.md`・切替 `runbook-cutover.md`・切戻し `runbook-rollback.md`。
+  インフラの立て方 `terraform.md`
 
 ## 0. 決まったこと（2026-12-13）
 
@@ -218,7 +220,7 @@ GCP 版の `infra/v3/203_retire_v2_schema.sql` は `public` の旧表を `legacy
 - [x] `infra/aws/terraform/`：共通（VPC・RDS・ECS・ECR・S3・Secrets Manager・定期実行・CloudWatch・SSM の中継・GitHub の OIDC）と、構成 A・B の入口（`docs/aws/terraform.md`）。validate・mock の試験まで。本物の AWS では未実行
 - [x] Google 側の Workload Identity の設定も Terraform で書く（`envs/google`）
 - [x] `.github/workflows/deploy-aws.yml`：試験 → イメージ作成 → ECR → DB 移行 → ECS へデプロイ（`docs/aws/terraform.md` 6 章。実際の AWS では未実行）
-- [ ] 手順書：デプロイ・DB 移行・切替・切戻しの AWS 版（`docs/aws/` に足す）
+- [x] 手順書：`runbook-deploy.md`（デプロイ）・`runbook-migrate.md`（DB 移行）・`runbook-cutover.md`（切替）・`runbook-rollback.md`（切戻し）。本物の AWS では未実行。切戻しのデータの写し戻し（RDS → Cloud SQL）は手元の Docker で確認
 
 ### フェーズ 3・4：リハーサルと並行稼働
 
