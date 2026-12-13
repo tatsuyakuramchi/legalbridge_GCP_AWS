@@ -3,7 +3,13 @@
 本番を GCP（Cloud Run・Cloud SQL）から AWS（ECS・RDS）へ移す手順。**練習（2 回）→ 前日 → 当日 → 切替後**の順。
 構成 A（Cloudflare）・B（Cognito）で違うところは、その都度書く。
 
-**データの元は PC のローカル DB（予備系）**（2026-12-13 決定：ローカルが一番新しい）。Cloud SQL からは写さない。
+**データの元は 2 つ**（2026-12-13 決定）：
+
+| 中身 | 元 | 理由 |
+|---|---|---|
+| V3（`v3`・`lb_ops`） | **PC のローカル DB（予備系）** | ローカルが一番新しい。GCP の本番にローカルより新しい書き込みは無い |
+| search-api の旧表（`legacy_v2`） | **GCP の Cloud SQL** | search-api は GCP で動いていて、Cloud SQL に書いている。ローカルの `legacy_v2` は古い |
+
 GCP（Cloud Run・Cloud SQL）は、書き込みと定期実行を止めて、そのまま残す。
 
 作業する場所（ops-aws コンテナ）と名前の一覧は `runbook-deploy.md` 0 章。戻すときは `runbook-rollback.md`。
@@ -26,9 +32,8 @@ GCP（Cloud Run・Cloud SQL）は、書き込みと定期実行を止めて、�
 ## 0.1 始める前に決まっていること（足りなければ日を決めない）
 
 - [ ] 構成 A・B のどちらで出すか（`README.md` 5 章の G2）
-- [ ] **GCP の本番に、ローカルに無い書き込みが無い**（3.3 の確かめ方）。あれば、写す前にローカルへ取り込む方法を相談する
-- [ ] **search-api の旧表（`legacy_v2`）の鮮度**：ローカルは 203 を流して `legacy_v2` にある（2026-12-13）。GCP の search-api が
-      Cloud SQL の `public` に書き続けているなら、ローカルの `legacy_v2` は古い。そのときは旧表だけ Cloud SQL から写す（3.6 の 2 回目）
+- [x] **GCP の本番に、ローカルに無い書き込みが無い**（2026-12-13 確認。当日も 3.3 で確かめる）
+- [ ] **Cloud SQL の旧表を `legacy_v2` へ移した**（1.5。前もって 1 回）
 - [ ] **RDS の PostgreSQL のメジャーバージョン**がローカル（17）と同じ（`db_engine_version` の既定 17）。
       写し戻しは「先が元より新しいか同じ」でしか流せない
 - [ ] search-api を呼んでいるもの（GAS・admin-ui・Slack アプリ）の宛先の一覧と、変える人
@@ -89,15 +94,45 @@ search-api のロールと、予備系の同期のロール（`infra/local/sql/b
 ### 1.4 Google（Workload Identity）
 
 `envs/google` を apply し、`google_wif_audience`・`google_wif_service_account` を `envs/prod` に入れて apply。
-確かめるのは練習の中（1.5 の 6）。
+確かめるのは練習の中（1.6 の 6）。
 
-### 1.5 練習（2 回。本番を止めずに）
+### 1.5 Cloud SQL の旧表を `legacy_v2` へ（前もって 1 回。練習の前に）
+
+AWS の search-api は旧表を `legacy_v2` で読む（`PGOPTIONS=-c search_path=legacy_v2,public`）。写す元の Cloud SQL でも
+`public` から `legacy_v2` へ移しておく（ローカルで流したのと同じ `infra/v3/203_retire_v2_schema.sql`）。
+**GCP の search-api を先に直してから移す**（逆にすると、移した瞬間に search-api が表を見失う）。
+
+1. GCP の search-api に `search_path` を入れる（Cloud Shell。表がまだ `public` にあっても、そのまま読める）：
+
+   ```bash
+   gcloud run services update <search-api のサービス名> --region=asia-northeast1 --project=legalbridge-488506 \
+     --update-env-vars="^|^PGOPTIONS=-c search_path=legacy_v2,public"
+   ```
+
+   - [ ] search-api の画面・API が今までどおり動く
+
+2. Cloud SQL で 203 をお試しで流す（Cloud SQL Studio に貼るか、ops-aws の 5433 番の psql で。何も変えない）：
+   `infra/v3/203_retire_v2_schema.sql` をそのまま流し、「お試し：書き込みは取り消しました」と、移す一覧（21 個前後）を確かめる。
+   「止めました」と出たら理由を見る（V2 のサービスがまだつないでいる等）
+3. `dry := false` にして流す（「書き込みました」）
+4. search-api のロールが `legacy_v2` を使えるようにする（表の権限は表と一緒に移るが、スキーマの権限は要る。
+   search-api は起動時に表を作ることがあるので `CREATE` も）：
+
+   ```sql
+   GRANT USAGE, CREATE ON SCHEMA legacy_v2 TO "<search-api の DB ユーザー>";
+   ```
+
+   - [ ] search-api の画面・API がまた今までどおり動く（取引先の一覧・検索など、旧表を読むもの）
+
+戻すときは `infra/v3/203_retire_v2_schema_rollback.sql`（`legacy_v2` の表を `public` へ戻す）。
+
+### 1.6 練習（2 回。本番を止めずに）
 
 ローカルは動いたまま写す。**夜など書き込みの少ない時間に**流すと行数が合いやすい。時間を測る。
 
 1. ops-aws の中で、RDS への口を張る（2 章「口の張り方」）
-2. `initial-load.sh` を流す（当日 3.6 と同じ。`RUNTIME_PASSWORD` を付ける）。**かかった時間を控える**。
-   ローカルで書いている最中なら行数が合わないことがある（練習ではそれでよい）
+2. `initial-load.sh` を 2 回流す（当日 3.6 と同じ。1 回目に `RUNTIME_PASSWORD` を付ける）。**かかった時間を控える**。
+   書いている最中なら行数が合わないことがある（練習ではそれでよい）
 3. 移行タスクを流し、「今回 0 本」で終わることを確かめる（`runbook-migrate.md` 3.1）
 4. `v3_desired_count = 1`・`search_api_desired_count = 1` で apply → Actions で deploy-aws を手で流す
 5. 画面で確かめる：ログイン（構成 A は Cloudflare Access、B は Cognito）・役割（管理者・法務・依頼者）・主な一覧・
@@ -125,17 +160,15 @@ ops-aws の中で（`runbook-deploy.md` 0 章）。
 |---|---|---|
 | ローカル DB | 同じ docker compose の中なので張らなくてよい | `db:5432`、`postgres`、パスワードは中の `$PGPASSWORD`（`.env` の `LOCAL_DB_PASSWORD`） |
 | RDS | SSM のポート転送 | `127.0.0.1:5434` |
-| Cloud SQL（要るときだけ：3.3 の確かめ・旧表を Cloud SQL から写すとき） | Cloud SQL Auth Proxy（認証は予備系と同じ `keys/adc.json`） | `127.0.0.1:5433` |
+| Cloud SQL（旧表を写す・3.3 の確かめ） | Cloud SQL Auth Proxy（認証は予備系と同じ `keys/adc.json`） | `127.0.0.1:5433` |
 
 ```bash
 aws ssm start-session --target "$SSM_TARGET" --document-name AWS-StartPortForwardingSessionToRemoteHost \
   --parameters "host=$RDS_HOST,portNumber=5432,localPortNumber=5434" > /tmp/ssm.log 2>&1 &
-sleep 5; pg_isready -h 127.0.0.1 -p 5434; pg_isready -h db -p 5432           # どちらも accepting connections
-RDS_PW=$(aws secretsmanager get-secret-value --secret-id "<rds_master_user_secret_arn>" --query SecretString --output text | jq -r .password)
-
-# Cloud SQL が要るときだけ
 cloud-sql-proxy --credentials-file=/keys/adc.json --quota-project legalbridge-488506 --port 5433 \
   legalbridge-488506:asia-northeast1:legalbridge-db > /tmp/proxy.log 2>&1 &
+sleep 5; pg_isready -h 127.0.0.1 -p 5434; pg_isready -h db -p 5432; pg_isready -h 127.0.0.1 -p 5433   # 3 つとも accepting connections
+RDS_PW=$(aws secretsmanager get-secret-value --secret-id "<rds_master_user_secret_arn>" --query SecretString --output text | jq -r .password)
 read -rsp "Cloud SQL の postgres のパスワード: " CSQL_PW; echo
 ```
 
@@ -237,30 +270,28 @@ PGPASSWORD="$RDS_PW" psql "host=127.0.0.1 port=5434 dbname=legalbridge user=post
 
 ### 3.6 データを写す（ops-aws）
 
-**1 回目：ローカル → RDS**（`v3`・`lb_ops`・`legacy_v2`）
+**1 回目：ローカル → RDS**（`v3`・`lb_ops`。ローカルの `legacy_v2` は古いので写さない）
 
 ```bash
 SRC_HOST=db SRC_PORT=5432 SRC_USER=postgres SRC_PASSWORD="$PGPASSWORD" SRC_SSLMODE=disable \
 DST_HOST=127.0.0.1 DST_PORT=5434 DST_USER=postgres_admin DST_PASSWORD="$RDS_PW" DST_SSLMODE=verify-ca \
-RUNTIME_PASSWORD="<legalbridge-v3-runtime-db-password の値>" \
+RUNTIME_PASSWORD="<legalbridge-v3-runtime-db-password の値>" SCHEMAS="v3 lb_ops" \
 OUT=/dumps/cutover-$(date +%Y%m%d) /aws/initial-load.sh
 ```
-
-旧表を Cloud SQL から取る（0.1）なら、1 回目を `SCHEMAS="v3 lb_ops"` にする。
 
 - [ ] 最後に「一致しました（N 表、M 行）」。合わなければ**止める**：ローカルで書き込みが残っていた。3.3 を見直し、
       RDS のスキーマを消して（3.5）やり直す
 - [ ] 予備系で書き込み中なら「予備系の記録の引き金 N 個は入れない」「予備系の記録 …の分も含めて写す」と出る（正しい）
 
-**2 回目（旧表を Cloud SQL から取るときだけ）：Cloud SQL → RDS**（`legacy_v2`）。先に Cloud SQL で 203 を流して
-`public` の旧表を `legacy_v2` に移す（`infra/v3/203_retire_v2_schema.sql`。お試し → `dry := false`。GCP の search-api には
-`PGOPTIONS=-c search_path=legacy_v2,public` を入れる）。そのあと：
+**2 回目：Cloud SQL → RDS**（`legacy_v2`。search-api の旧表。1.5 で移してあること）
 
 ```bash
 SRC_HOST=127.0.0.1 SRC_PORT=5433 SRC_USER=postgres SRC_PASSWORD="$CSQL_PW" SRC_SSLMODE=disable \
 DST_HOST=127.0.0.1 DST_PORT=5434 DST_USER=postgres_admin DST_PASSWORD="$RDS_PW" DST_SSLMODE=verify-ca \
 SCHEMAS=legacy_v2 OUT=/dumps/cutover-legacy-$(date +%Y%m%d) /aws/initial-load.sh
 ```
+
+- [ ] こちらも「一致しました」。合わなければ GCP の search-api の書き込みが残っていた（3.3 の search-api のロール）
 - [ ] 取ったファイル（`/dumps/cutover-…/load.dump`）は PC の `infra/local/dumps/` に残る。切替が落ち着くまで消さない
 
 ### 3.7 RDS のロールの権限

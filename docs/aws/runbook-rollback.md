@@ -1,7 +1,8 @@
 # AWS 版 手順書：切戻し（AWS → ローカル）
 
-切替（`runbook-cutover.md`）の後に、本番を切替の前の形へ戻す手順。切替の元は **PC のローカル DB（予備系）** なので、
-戻す先もローカル。どこまで進んでいたかで、手順の重さが違う。
+切替（`runbook-cutover.md`）の後に、本番を切替の前の形へ戻す手順。切替の元に戻す：
+V3（`v3`・`lb_ops`）は **PC のローカル DB（予備系）** へ、search-api の旧表（`legacy_v2`）は **GCP の Cloud SQL** へ
+（search-api は GCP に戻る）。どこまで進んでいたかで、手順の重さが違う。
 
 | いつ | 戻し方 | 失うもの |
 |---|---|---|
@@ -72,15 +73,15 @@ awk '$2=="ENABLED"{print $1}' ~/scheduler-before-cutover.txt | grep -E '^legalbr
 
 ## 2. AWS で書き込みが始まった後
 
-AWS の RDS が一番新しい。**AWS を止め → RDS の中身をローカルへ写し → ローカルを開ける。**
-ローカルの切替の時の中身は、消さずに名前を変えて残す（`v3_before_rollback_<日付>` など）。
+AWS の RDS が一番新しい。**AWS を止め → RDS の V3 をローカルへ、旧表を Cloud SQL へ写し → 開ける。**
+切替の時の中身は、どちらも消さずに名前を変えて残す（`v3_before_rollback_<日付>` など）。
 
 ### 2.1 前提を確かめる
 
 - [ ] **コードの版**：AWS で最後に出した版で、DB の移行が増えていないか。増えていたら、ローカルの app も同じ版にしてから開ける
       （PC の `legalbridge_GCP_V2` を同じコミットまで進めて app を作り直す。2.7）。列を消した・名前を変えた移行があると、
       古い版の app は動かない
-- [ ] **PostgreSQL のバージョン**：ローカル（17）が RDS と同じか新しいこと（`initial-load.sh` は先が古いと止まる）
+- [ ] **PostgreSQL のバージョン**：ローカル（17）と Cloud SQL が RDS と同じか新しいこと（`initial-load.sh` は先が古いと止まる）
 
 ### 2.2 告知と AWS の書き込みを止める（ops-aws）
 
@@ -122,9 +123,17 @@ aws rds create-db-snapshot --db-instance-identifier legalbridge --db-snapshot-id
    @'
    ALTER SCHEMA v3        RENAME TO v3_before_rollback_YYYYMMDD;
    ALTER SCHEMA lb_ops    RENAME TO lb_ops_before_rollback_YYYYMMDD;
-   ALTER SCHEMA legacy_v2 RENAME TO legacy_v2_before_rollback_YYYYMMDD;
    '@ | docker compose run --rm -T --entrypoint psql ops -v ON_ERROR_STOP=1
    ```
+
+（ローカルの `legacy_v2` は古いまま使わないので、そのままでよい）
+
+**Cloud SQL の旧表も退ける**（ops-aws の 5433 番、postgres で。GCP の search-api はロールが読み取り専用のまま＝切替の 3.3）：
+
+```sql
+SELECT current_setting('cloudsql.iam_authentication', true) IS NOT NULL AS cloudsql, current_user;  -- t なら Cloud SQL
+ALTER SCHEMA legacy_v2 RENAME TO legacy_v2_before_rollback_YYYYMMDD;
+```
 
 退けた中身は 2 週間ほど残し、落ち着いてから `DROP SCHEMA … CASCADE`。
 
@@ -132,26 +141,38 @@ aws rds create-db-snapshot --db-instance-identifier legalbridge --db-snapshot-id
 
 `initial-load.sh` を逆向きに使う（元 = RDS、先 = ローカル）。ランタイムロールはローカルにもうあるので作らない。
 
+**V3：RDS → ローカル**
+
 ```bash
 SRC_HOST=127.0.0.1 SRC_PORT=5434 SRC_USER=postgres_admin SRC_PASSWORD="$RDS_PW" SRC_SSLMODE=verify-ca \
 DST_HOST=db DST_PORT=5432 DST_USER=postgres DST_PASSWORD="$PGPASSWORD" DST_SSLMODE=disable \
-OUT=/dumps/rollback-$(date +%Y%m%d) /aws/initial-load.sh
+SCHEMAS="v3 lb_ops" OUT=/dumps/rollback-$(date +%Y%m%d) /aws/initial-load.sh
 ```
 
-- [ ] 「一致しました」。合わなければ AWS の書き込みが残っていた。2.2 を見直し、ローカルの `v3`・`lb_ops`・`legacy_v2` を消して
+**旧表：RDS → Cloud SQL**
+
+```bash
+SRC_HOST=127.0.0.1 SRC_PORT=5434 SRC_USER=postgres_admin SRC_PASSWORD="$RDS_PW" SRC_SSLMODE=verify-ca \
+DST_HOST=127.0.0.1 DST_PORT=5433 DST_USER=postgres DST_PASSWORD="$CSQL_PW" DST_SSLMODE=disable \
+SCHEMAS=legacy_v2 OUT=/dumps/rollback-legacy-$(date +%Y%m%d) /aws/initial-load.sh
+```
+
+（Cloud SQL の PostgreSQL が RDS より古いと「先が元より古い」で止まる。そのときは相談する）
+
+- [ ] どちらも「一致しました」。合わなければ AWS の書き込みが残っていた。2.2 を見直し、先の新しいスキーマを消して
       （退けた方ではない。名前をよく見る）やり直す
 
 ### 2.6 ローカルのロールの権限
 
 - [ ] ランタイムロールは 2.5 が済ませている
-- [ ] ローカルで search-api を動かしているなら、そのロールに `legacy_v2` の権限（`runbook-cutover.md` 3.7 と同じ GRANT）
+- [ ] Cloud SQL：GCP の search-api のロールに `legacy_v2` の権限（`runbook-cutover.md` 3.7 と同じ GRANT。写し戻しは権限を持ち込まない）
 
 ### 2.7 ローカルを開ける
 
 - [ ] 2.1 で版を合わせるなら、PC のリポジトリを AWS と同じコミットにして app を作り直す（`docker compose build app`）
 - [ ] `.env` を `READ_ONLY=false` にして `docker compose up -d app`
 - [ ] 口・Slack・CloudSign の宛先を切替の前に戻す（1.1 の `UPSTREAM`。直接 AWS に替えていたものは元の URL へ）
-- [ ] GCP を切替の前の状態に戻す（1.3。GCP を使っていなかったなら止めたままでよい）
+- [ ] GCP を切替の前の状態に戻す（1.3。search-api のロールの読み取り専用を外し、新しいリビジョンを作る）
 - [ ] search-api を呼んでいるもの（GAS・admin-ui）の宛先を戻した
 - [ ] 確かめる：ログイン・主な一覧の件数が AWS と同じ・PDF を 1 枚・影響の小さい書き込みを 1 回
 - [ ] 告知

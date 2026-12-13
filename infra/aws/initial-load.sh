@@ -23,8 +23,8 @@
 #                    元が RDS なので verify-ca（トンネル越し）、先は Cloud SQL Auth Proxy なので DST_SSLMODE=disable
 #   SRC_SSLROOTCERT  既定は DST_SSLROOTCERT と同じ
 #   RUNTIME_PASSWORD legalbridge_v3_runtime を作るときのパスワード（既にあれば使わない）
-#   SCHEMAS          写すスキーマ（既定 "v3 lb_ops legacy_v2"。元に無いものは飛ばす）。legacy_v2 は search-api が読む
-#                    V1・V2 の旧表（203_retire_v2_schema.sql で public から移したもの）
+#   SCHEMAS          写すスキーマ（既定 "v3 lb_ops"。元に無いものは飛ばす）。search-api が読む V1・V2 の旧表
+#                    （legacy_v2。203_retire_v2_schema.sql で public から移したもの）は元が違うので別に流す：SCHEMAS=legacy_v2
 #   OUT              取ったファイルの置き場（既定 ./initial-load-<時点>）
 #   JOBS             pg_restore の並列数（既定 4）
 #
@@ -44,7 +44,7 @@ SRC_PORT="${SRC_PORT:-5432}"; SRC_DB="${SRC_DB:-legalbridge}"
 DST_PORT="${DST_PORT:-5432}"; DST_DB="${DST_DB:-legalbridge}"
 DST_SSLMODE="${DST_SSLMODE:-verify-full}"
 DST_SSLROOTCERT="${DST_SSLROOTCERT:-/etc/ssl/certs/rds-global-bundle.pem}"
-SCHEMAS="${SCHEMAS:-v3 lb_ops legacy_v2}"
+SCHEMAS="${SCHEMAS:-v3 lb_ops}"
 JOBS="${JOBS:-4}"
 STAMP="$(TZ=Asia/Tokyo date '+%Y%m%d_%H%M')"
 OUT="${OUT:-./initial-load-$STAMP}"
