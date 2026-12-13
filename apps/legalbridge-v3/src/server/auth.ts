@@ -1,9 +1,10 @@
 import type { NextFunction, Request, Response } from "express";
 import { config } from "./config.js";
 import { AccessTokenError, AccessVerifier, accessTokenOf } from "./cf-access.js";
+import { AlbTokenError, AlbVerifier } from "./alb-auth.js";
 
 export type UserRole = "admin" | "legal" | "requester";
-export interface AuthenticatedUser { email: string; role: UserRole; source: "disabled" | "iap" | "cloudflare" }
+export interface AuthenticatedUser { email: string; role: UserRole; source: "disabled" | "iap" | "cloudflare" | "alb" }
 
 /** Cloudflare Access の検証器。authMode=cloudflare のときだけ作る（設定が欠けていれば起動で止まる）。 */
 let accessVerifier: AccessVerifier | null = null;
@@ -11,6 +12,12 @@ const verifierFor = () => (accessVerifier ??= new AccessVerifier(
   { teamDomain: config.cfAccessTeamDomain, audience: config.cfAccessAud }));
 /** 試験用。検証器を差し替える。 */
 export function setAccessVerifierForTest(v: AccessVerifier | null) { accessVerifier = v; }
+
+/** AWS の ALB（+ Cognito）の検証器。authMode=alb のときだけ作る（AWS 版の構成 B）。 */
+let albVerifier: AlbVerifier | null = null;
+const albVerifierFor = () => (albVerifier ??= new AlbVerifier({ albArn: config.albArn }));
+/** 試験用。検証器を差し替える。 */
+export function setAlbVerifierForTest(v: AlbVerifier | null) { albVerifier = v; }
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -27,6 +34,21 @@ function roleFor(email: string): UserRole | null {
 }
 
 export function authenticate(request: Request, response: Response, next: NextFunction) {
+  if (config.authMode === "alb" && request.path !== "/health" && !request.path.startsWith("/internal/")) {
+    // ALB が付けた署名付きトークンを確かめてからメールを使う。ヘッダのメールだけは信じない。
+    const token = String(request.header("x-amzn-oidc-data") ?? "").trim();
+    if (!token) return response.status(401).json({ error: "ログインを通っていません" });
+    albVerifierFor().verify(token).then((email) => {
+      const role = roleFor(email);
+      if (!role) return response.status(403).json({ error: "利用が許可されていません", email });
+      response.locals.currentUser = { email, role, source: "alb" };
+      return next();
+    }).catch((error: unknown) => {
+      if (error instanceof AlbTokenError) return response.status(401).json({ error: error.message });
+      return next(error);
+    });
+    return;
+  }
   if (config.authMode === "cloudflare" && request.path !== "/health" && !request.path.startsWith("/internal/")) {
     // 署名付きトークンを確かめてからメールを使う。ヘッダのメールだけは信じない。
     const token = accessTokenOf(request.header("cf-access-jwt-assertion"), request.header("cookie"));

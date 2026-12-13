@@ -161,7 +161,7 @@ import { buildCompletionView, IntakeFieldError, parseSubmission } from "./integr
 import { SlackCommandHandler } from "./integrations/slack-commands.js";
 import { LegalSearchService } from "./search/legal-search.js";
 import {
-  buildAdapters, buildBacklogReader, buildDispatch, buildMailSource, buildSlackViews, currentAllowlist, googleLogin, usesHumanLogin } from "./integrations/factory.js";
+  buildAdapters, buildBacklogReader, buildDispatch, buildMailSource, buildSlackViews, currentAllowlist, googleLogin, impersonateSourceOption } from "./integrations/factory.js";
 import { IntakeRepository, type IntakeTab } from "./intake/repository.js";
 import { intakeViewHtml } from "./intake/view-page.js";
 import { WorkbenchPlanService } from "./workbench/plan-service.js";
@@ -817,7 +817,7 @@ export function createRoutes(database: Transactable) {
     config.driveMatterParentFolderId
       ? new GoogleMatterDriveFolderService({ keyFilePath: config.driveKeyFilePath || undefined,
                                              impersonate: (process.env.DRIVE_IMPERSONATE_SA ?? "").trim() || undefined,
-                                             ...(usesHumanLogin() ? { impersonateSource: () => googleLogin.sourceClient() } : {}) })
+                                             ...impersonateSourceOption() })
       : new LocalMatterDriveFolderService(),
     config.driveMatterParentFolderId
   );
@@ -2089,7 +2089,7 @@ export function createRoutes(database: Transactable) {
     } catch { /* 画面を載せていない（テスト・開発）ときは空 */ }
     const backup = await buildBackup(database, {
       schema: config.databaseSchema, actor: actor(res),
-      app: { gitSha: str(process.env.GIT_SHA), revision: str(process.env.K_REVISION), clientBuiltAt }
+      app: { gitSha: str(process.env.GIT_SHA), revision: str(process.env.APP_REVISION || process.env.K_REVISION), clientBuiltAt }
     });
     // 誰がいつ落としたかを残す（中身は書かない）。読み取り専用の予備系では書けないので、残せなくても落とす。
     try {
@@ -7830,7 +7830,7 @@ export function buildDrive(): DriveStorage | null {
           environmentTag: config.driveEnvironmentTag,
           // 予備系の PC は、人のログインで本番の SA になりすまして同じフォルダへ保存する。
           impersonate: (process.env.DRIVE_IMPERSONATE_SA ?? "").trim() || undefined,
-          ...(usesHumanLogin() ? { impersonateSource: () => googleLogin.sourceClient() } : {})
+          ...impersonateSourceOption()
         })
       : null;
 }
@@ -7871,7 +7871,9 @@ function orderAlerts(database: Transactable, dispatch: ReturnType<typeof buildDi
 
 /** 売買基本契約の台帳の取り込みを組む。認証は Drive と同じ（鍵ファイル → 実行用のサービスアカウント）。 */
 function saleLedger(database: Transactable) {
-  return new SaleLedgerSync(database, new GoogleSheetsReader(config.driveKeyFilePath));
+  return new SaleLedgerSync(database, new GoogleSheetsReader(config.driveKeyFilePath, {
+    impersonate: (process.env.DRIVE_IMPERSONATE_SA ?? "").trim() || undefined, ...impersonateSourceOption()
+  }));
 }
 
 /** 納期アラートを組む。画面の経路と /internal で同じものを使う。 */

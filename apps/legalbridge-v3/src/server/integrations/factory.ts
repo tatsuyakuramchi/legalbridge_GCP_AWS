@@ -8,6 +8,7 @@ import {
 import { DispatchService } from "./dispatch-service.js";
 import type { IntegrationChannel } from "./gate.js";
 import { delegatedToken, GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE } from "./gmail-auth.js";
+import { awsWorkloadIdentity, type GoogleSource } from "./aws-wif.js";
 import { GoogleLogin } from "./google-login.js";
 import { GmailMailSource, MemoryMailSource, type MailSource } from "./mail-source.js";
 
@@ -30,7 +31,8 @@ const gmailToken = (scope: string) => delegatedToken({
   keyFilePath: config.driveKeyFilePath || undefined,
   delegationSa: config.gmailDelegationSa || undefined,
   // 予備系の PC（GCP の外）は、人のログイン（画面の「Google にログイン」か GOOGLE_APPLICATION_CREDENTIALS）で署名を頼む。
-  ...(usesHumanLogin() ? { adcToken: () => googleLogin.accessToken() } : {})
+  // AWS では Workload Identity（aws-wif.ts）のトークンで同じように署名を頼む。
+  ...adcTokenOption()
 });
 
 /**
@@ -43,6 +45,31 @@ export const googleLogin = new GoogleLogin({
 
 /** 人のログインで Google を使う構成か（予備系）。本番（Cloud Run）はメタデータの SA を使うので false。 */
 export const usesHumanLogin = () => Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS) || googleLogin.configured;
+
+/**
+ * Google の元の認証（なりすまし・signJwt に使う）。AWS の Workload Identity → 人のログイン → 無し（null、
+ * Cloud Run のメタデータ／ADC を使う従来どおり）の順で選ぶ。鍵ファイルは発行しない前提。
+ */
+let wif: GoogleSource | null | undefined;
+export function googleSource(): GoogleSource | null {
+  if (wif === undefined) wif = awsWorkloadIdentity();
+  if (wif) return wif;
+  return usesHumanLogin()
+    ? { kind: "human-login", client: () => googleLogin.sourceClient(), token: () => googleLogin.accessToken() }
+    : null;
+}
+
+/** Drive・Sheets のなりすましに渡す元の認証（無ければ何も足さない）。 */
+export const impersonateSourceOption = () => {
+  const source = googleSource();
+  return source ? { impersonateSource: source.client } : {};
+};
+
+/** Gmail の signJwt に使うトークン（無ければメタデータを使う）。 */
+const adcTokenOption = () => {
+  const source = googleSource();
+  return source ? { adcToken: source.token } : {};
+};
 
 export function buildAdapters(): Partial<Record<IntegrationChannel, DispatchAdapter>> {
   if (useMemory()) {

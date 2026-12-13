@@ -64,7 +64,8 @@ GCP 版の `infra/v3/cloudbuild.yaml` が渡しているものは、そのまま
 |---|---|---|---|
 | `AUTH_MODE` | `cloudflare` | `alb` | |
 | `CF_ACCESS_TEAM_DOMAIN`・`CF_ACCESS_AUD` | 要る | 要らない | Access のチームのドメインとアプリの AUD タグ |
-| `ALB_ARN`・`AWS_REGION` | 要らない | 要る（新設） | 署名を確かめる ALB と、公開鍵を取るリージョン |
+| `ALB_ARN` | 要らない | 要る（新設） | 署名を確かめる ALB。公開鍵を取るリージョンは ARN から読む。形が正しくないと起動を止める |
+| `AWS_REGION` | 要る | 要る | Workload Identity の署名に使う（ECS が自動で入れる） |
 | `GOOGLE_WIF_AUDIENCE` | 要る（新設） | 要る（新設） | `//iam.googleapis.com/projects/<番号>/locations/global/workloadIdentityPools/<プール>/providers/<プロバイダ>` |
 | `GOOGLE_WIF_SERVICE_ACCOUNT` | 要る（新設） | 要る（新設） | 連携した AWS のロールが最初になりすます SA（V3 の実行 SA の代わり） |
 | `DRIVE_IMPERSONATE_SA` | 要る | 要る | Drive・Sheets を使う SA（既存の変数。予備系で使っているもの） |
@@ -137,10 +138,10 @@ GCP 版の `infra/v3/203_retire_v2_schema.sql` は `public` の旧表を `legacy
 
 ### フェーズ 2：アプリの変更（足し算で）
 
-- [ ] Workload Identity：`aws-wif.ts`（新規）・`factory.ts`・`sale-ledger.ts`（3 章）
-- [ ] `AUTH_MODE=alb`：`alb-auth.ts`（新規）と `auth.ts`・`config.ts` への分岐。`cf-access.ts` と同じ形で、試験も足す（構成 B）
-- [ ] `gmail-auth.ts`：メタデータサーバが無いときに、何が足りないか分かるエラーにする
-- [ ] `routes.ts`：バックアップの記録で `APP_REVISION` を `K_REVISION` より先に読む
+- [x] Workload Identity：`aws-wif.ts`（新規）・`factory.ts`・`sale-ledger.ts`（3 章）。起動時の点検 `aws-startup.ts`（新規）
+- [x] `AUTH_MODE=alb`：`alb-auth.ts`（新規）と `auth.ts`・`config.ts` への分岐。`cf-access.ts` と同じ形で、試験も足す（構成 B）
+- [x] `gmail-auth.ts`：メタデータサーバが無いときに、何が足りないか分かるエラーにする
+- [x] `routes.ts`：バックアップの記録で `APP_REVISION` を `K_REVISION` より先に読む
 - [ ] search-api：Workload Identity・入口の確かめ方・V3 の呼び方（4 章）
 - [ ] `infra/aws/deploy-migrate.sh`（新規）：RDS に直接つないで `infra/v3/deploy-migrations.txt` の順に流す
 - [ ] `infra/local/bin/ops.sh`：`SYNC_MODE=ssm`、`SYNC_MODE=export` の置き場を S3 に

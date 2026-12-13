@@ -30,8 +30,11 @@ export interface Config {
    *   disabled   … 認証なし。全員が LOCAL_USER_EMAIL / LOCAL_USER_ROLE を名乗る（予備系・開発）
    *   iap        … Google IAP（Cloud Run）。前段が検証したメールのヘッダを読む
    *   cloudflare … Cloudflare Access（Tunnel でローカル版を社外に出すとき）。署名付きトークンを検証する
+   *   alb        … AWS の ALB + Cognito（AWS 版の構成 B）。ALB の署名付きトークンを検証する
    */
-  authMode: "disabled" | "iap" | "cloudflare";
+  authMode: "disabled" | "iap" | "cloudflare" | "alb";
+  /** authMode=alb で署名を確かめる ALB の ARN（ALB_ARN）。リージョンも ARN から読む。 */
+  albArn: string;
   /** Cloudflare Access のチームのドメインと、アプリの AUD タグ（authMode=cloudflare のとき必須）。 */
   cfAccessTeamDomain: string;
   cfAccessAud: string;
@@ -122,7 +125,9 @@ export const config: Config = {
   databaseSchema: (process.env.DB_SCHEMA ?? "v3").trim(),
   readOnly: bool(process.env.READ_ONLY, false),
   authMode: process.env.AUTH_MODE === "iap" ? "iap"
-    : process.env.AUTH_MODE === "cloudflare" ? "cloudflare" : "disabled",
+    : process.env.AUTH_MODE === "cloudflare" ? "cloudflare"
+    : process.env.AUTH_MODE === "alb" ? "alb" : "disabled",
+  albArn: (process.env.ALB_ARN ?? "").trim(),
   cfAccessTeamDomain: (process.env.CF_ACCESS_TEAM_DOMAIN ?? "").trim(),
   cfAccessAud: (process.env.CF_ACCESS_AUD ?? "").trim(),
   localUserEmail: (process.env.LOCAL_USER_EMAIL ?? "").trim() || "dev@local",

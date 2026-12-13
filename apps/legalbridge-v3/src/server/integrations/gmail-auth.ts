@@ -65,14 +65,19 @@ export function delegatedToken(options: DelegationOptions): () => Promise<string
       if (!r.ok) throw new Error(`メタデータを読めませんでした（${path}: ${r.status}）`);
       return r.text();
     };
+    // GCP の外（AWS など）ではメタデータが無い。接続の失敗だけでは原因が分からないので設定を示す。
+    const metaOrHint = (path: string) => meta(path).catch((error: unknown) => {
+      throw new Error(`Gmail の署名に使う Google の認証がありません（${(error as Error).message}）。`
+        + "AWS では GOOGLE_WIF_AUDIENCE と GMAIL_DELEGATION_SA を設定してください");
+    });
     let signer: string, access: string;
     if (options.adcToken) {
       signer = options.delegationSa?.trim() ?? "";
       if (!signer) throw new Error("GCP の外で Gmail を使うには GMAIL_DELEGATION_SA（署名に使う SA）が要ります");
       access = await options.adcToken();
     } else {
-      signer = options.delegationSa?.trim() || (await meta("email")).trim();
-      access = JSON.parse(await meta("token")).access_token as string;
+      signer = options.delegationSa?.trim() || (await metaOrHint("email")).trim();
+      access = JSON.parse(await metaOrHint("token")).access_token as string;
     }
     const iat = Math.floor(now() / 1000);
     const payload = JSON.stringify({

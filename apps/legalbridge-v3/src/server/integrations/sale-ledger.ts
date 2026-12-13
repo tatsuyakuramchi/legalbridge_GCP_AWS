@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { GoogleAuth } from "google-auth-library";
+import { GoogleAuth, Impersonated, type AuthClient } from "google-auth-library";
 import { inTransaction, type Transactable } from "../core/db.js";
 import { translate } from "../core/errors.js";
 import { recordAudit } from "../core/audit.js";
@@ -118,17 +118,43 @@ export function planOf(r: LedgerRow) {
 export interface SheetsReader { values(spreadsheetId: string): Promise<unknown[][]> }
 
 /** Google Sheets API（読み取り）。認証は Drive と同じ順番（鍵ファイル → 実行用のサービスアカウント）。 */
+export interface GoogleSheetsReaderOptions {
+  /** このサービスアカウントになりすまして読む（AWS・予備系。DRIVE_IMPERSONATE_SA）。 */
+  impersonate?: string;
+  /** なりすましの元の認証。無ければ ADC。 */
+  impersonateSource?: AuthClient | (() => Promise<AuthClient>);
+}
+
+const SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly";
+
 export class GoogleSheetsReader implements SheetsReader {
   private readonly auth: GoogleAuth;
-  constructor(keyFilePath = "") {
+  private readonly impersonate: string;
+  private readonly impersonateSource: AuthClient | (() => Promise<AuthClient>) | null;
+  private impersonated: { source: AuthClient; client: Impersonated } | null = null;
+  constructor(keyFilePath = "", options: GoogleSheetsReaderOptions = {}) {
     const keyFile = keyFilePath.trim();
+    this.impersonate = options.impersonate?.trim() ?? "";
+    this.impersonateSource = options.impersonateSource ?? null;
     this.auth = new GoogleAuth({
       ...(keyFile && fs.existsSync(keyFile) ? { keyFile } : {}),
-      scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"]
+      scopes: [this.impersonate ? "https://www.googleapis.com/auth/cloud-platform" : SHEETS_SCOPE]
     });
   }
+  /** 読むときの認証。なりすましの指定があれば Impersonated（トークンの取り直しは任せる）。 */
+  async client(): Promise<AuthClient> {
+    if (!this.impersonate) return await this.auth.getClient() as AuthClient;
+    const source = typeof this.impersonateSource === "function" ? await this.impersonateSource()
+      : this.impersonateSource ?? await this.auth.getClient() as AuthClient;
+    if (!this.impersonated || this.impersonated.source !== source) {
+      this.impersonated = { source, client: new Impersonated({
+        sourceClient: source, targetPrincipal: this.impersonate, targetScopes: [SHEETS_SCOPE], lifetime: 3600
+      }) };
+    }
+    return this.impersonated.client;
+  }
   async values(spreadsheetId: string): Promise<unknown[][]> {
-    const client = await this.auth.getClient();
+    const client = await this.client();
     const token = (await client.getAccessToken()).token;
     // 範囲にシート名を書かなければ 1 枚目（GAS の台帳は 1 枚目）。日付は表示の文字で受け取る。
     const url = new URL(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/A1:BZ`);
