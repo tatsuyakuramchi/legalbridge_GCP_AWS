@@ -72,6 +72,9 @@ GCP 版の `infra/v3/cloudbuild.yaml` が渡しているものは、そのまま
 | `GMAIL_DELEGATION_SA` | 要る | 要る | Gmail のドメイン全体委任を受けている SA（既存の変数） |
 | `APP_REVISION` | 要る（新設） | 要る（新設） | タスク定義のリビジョン。バックアップの記録用（GCP の `K_REVISION` の代わり） |
 | `DB_*` | 同じ | 同じ | RDS の接続先。パスワードは Secrets Manager |
+| `PGSSLMODE`・`NODE_EXTRA_CA_CERTS` | 要る | 要る | RDS へ SSL でつなぐ（`verify-full` と RDS の CA 束のパス）。V3・search-api とも |
+
+search-api も `AUTH_MODE`・`ALB_ARN`・`CF_ACCESS_*`・`GOOGLE_WIF_*`・`DRIVE_IMPERSONATE_SA` を同じ意味で読む（4 章）。
 
 ## 3. Google の認証：Workload Identity 連携
 
@@ -109,19 +112,32 @@ ECS のタスクロール（AWS STS の一時資格情報。コンテナの資�
 ## 4. search-api
 
 `services/search-api/`（取り込み元：`LegalBridge_AI_GCP` の `release/api` `5f47544`）。
-GCP に依存しているのは次の 4 つ。
+GCP の構成（下の変数がどれも未設定）では、これまでどおりに動く。
 
-| 箇所 | 今 | AWS |
+| 箇所 | GCP | AWS（対応済み） |
 |---|---|---|
-| `src/lib/db.ts` | `INSTANCE_CONNECTION_NAME` で Cloud SQL のソケットへ | `DB_HOST` で RDS へ（コードは対応済み。設定だけ） |
-| `src/lib/iap.ts` | IAP の JWT を確かめる（未設定なら素通し） | V3 と同じ入口・同じログインの後ろに置き、構成 A・B に合わせた確かめ方を足す |
-| `src/lib/driveReadonly.ts` | ADC で Drive を読む | V3 と同じ Workload Identity の口を使う |
-| `src/services/v3PaymentExport.ts` | V3 を呼ぶとき ID トークンを付ける | VPC の中で直接呼ぶ。`V3_SKIP_ID_TOKEN=1`、`V3_INTERNAL_URL`・`V3_WEBHOOK_TOKEN` |
+| 入口の確かめ方（`src/lib/iap.ts` → `src/lib/edgeAuth.ts`） | IAP の JWT | `AUTH_MODE=alb`（ALB の `x-amzn-oidc-data`）か `cloudflare`（`Cf-Access-Jwt-Assertion`）。`verifyIap()` の入口で切り替えるので、既存のミドルウェアはそのまま |
+| 署名なしの `x-goog-authenticated-user-email` | IAP が付けるので信じる | **読まない**（AWS では誰でも付けられる）。`iapEmailHeader()` に寄せた。統合の操作者の記録（`entityMerge.ts`）も同じ |
+| ログインを必須にするか（`IAP_ENFORCE`） | `true` のときだけ | `AUTH_MODE` があれば既定で必須（`IAP_ENFORCE=false` と書いたときだけ緩める） |
+| Drive の読み取り（`src/lib/driveReadonly.ts`） | ADC | Workload Identity。`DRIVE_IMPERSONATE_SA` があればなりすます（V3 と同じ） |
+| V3 の呼び出し（`src/services/v3PaymentExport.ts`） | Cloud Run の ID トークンを付ける | `GOOGLE_WIF_AUDIENCE` があれば付けない。`V3_INTERNAL_URL` は VPC の中の宛先（ECS Service Connect など）、`V3_WEBHOOK_TOKEN` は今と同じ |
+| DB（`src/lib/db.ts`） | `INSTANCE_CONNECTION_NAME` でソケット | `DB_HOST` などを設定。SSL は `PGSSLMODE=verify-full` と `NODE_EXTRA_CA_CERTS`（RDS の CA 束）。コードの変更なし |
+| 起動時の点検（`server.ts`） | なし | `AUTH_MODE` があるのに `ALB_ARN`・`CF_ACCESS_*` が足りなければ起動を止める |
+
+検証の本体（`src/lib/aws/alb-auth.ts`・`cf-access.ts`・`aws-wif.ts`）は V3 のファイルの写し。
+search-api は別の npm パッケージなので写しを置き、CI で中身が同じかを `cmp` で確かめる。
+**V3 側を直したら写しも直す。** search-api の試験は `npm test`（`src/lib/edgeAuth.test.ts`）。
+
+**ALB の振り分け（Terraform で書く）：** ヘルスチェックは `/api/status`。
+ログインの外に置く必要がありそうなのは、機械が呼ぶ口（`/slack/*` は Slack の署名、
+`/api/contract-check/*`・`/api/contracts/*`・`/api/rpt/*`・`/api/staff/role` は `X-LB-PORTAL-SECRET`）。
+今どこから呼ばれているか（GAS・admin-ui・Slack アプリの宛先）を確かめてから決める。
 
 **確認が要ること：** search-api の SQL はスキーマ名を書かずに `public` の表を読んでいる。
 GCP 版の `infra/v3/203_retire_v2_schema.sql` は `public` の旧表を `legacy_v2` へ移すもの。
-本番でこれを流したか、search-api が今どの表を読めているかを確かめ、DB 移行で移す範囲
-（`v3` だけか、`public`・`legacy_v2` も要るか）を決める。
+流したかどうかはリポジトリからは分からない（Cloud SQL Studio で手で流す SQL）。
+流していれば、コードを直さずに `PGOPTIONS="-c search_path=legacy_v2,public"` で読める
+（`DB_*` で接続するとき。pg が環境変数を読む）。DB 移行で移す範囲もこれで決まる。
 
 ## 5. 作業一覧
 
@@ -142,7 +158,7 @@ GCP 版の `infra/v3/203_retire_v2_schema.sql` は `public` の旧表を `legacy
 - [x] `AUTH_MODE=alb`：`alb-auth.ts`（新規）と `auth.ts`・`config.ts` への分岐。`cf-access.ts` と同じ形で、試験も足す（構成 B）
 - [x] `gmail-auth.ts`：メタデータサーバが無いときに、何が足りないか分かるエラーにする
 - [x] `routes.ts`：バックアップの記録で `APP_REVISION` を `K_REVISION` より先に読む
-- [ ] search-api：Workload Identity・入口の確かめ方・V3 の呼び方（4 章）
+- [x] search-api：Workload Identity・入口の確かめ方・V3 の呼び方（4 章）
 - [ ] `infra/aws/deploy-migrate.sh`（新規）：RDS に直接つないで `infra/v3/deploy-migrations.txt` の順に流す
 - [ ] `infra/local/bin/ops.sh`：`SYNC_MODE=ssm`、`SYNC_MODE=export` の置き場を S3 に
 

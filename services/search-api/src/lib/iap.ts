@@ -26,6 +26,7 @@
  */
 
 import type { Request } from "express";
+import { edgeAuthMode, verifyEdge } from "./edgeAuth.ts";
 
 type IapVerifyResult =
   | { ok: true; email: string | null }
@@ -75,6 +76,9 @@ function getAudience(): string | null {
  * (= IAP がまだ前段に設定されていない / もしくは意図的に無効化)。
  */
 export async function verifyIap(req: Request): Promise<IapVerifyResult> {
+  // AWS（AUTH_MODE=alb|cloudflare）では IAP の代わりに入口のログインを確かめる（edgeAuth.ts）。
+  const edge = edgeAuthMode();
+  if (edge) return verifyEdge(req, edge);
   const audience = getAudience();
   if (!audience) return { ok: false, reason: "not_configured" };
 
@@ -113,5 +117,17 @@ export async function verifyIap(req: Request): Promise<IapVerifyResult> {
  * 移行期は false (= warn ログのみ) で運用すると安全に切り替えできる。
  */
 export function isIapEnforced(): boolean {
-  return String(process.env.IAP_ENFORCE || "").toLowerCase() === "true";
+  const v = String(process.env.IAP_ENFORCE || "").toLowerCase();
+  // AWS では既定で必須（IAP_ENFORCE=false と明示したときだけ緩める）。
+  if (edgeAuthMode()) return v !== "false";
+  return v === "true";
+}
+
+/**
+ * IAP が付ける署名なしの本人ヘッダ（accounts.google.com:<email>）。
+ * AWS（AUTH_MODE=alb|cloudflare）には IAP がいないので、誰でも名乗れるこのヘッダは読まない。
+ */
+export function iapEmailHeader(req: Request): string {
+  if (edgeAuthMode()) return "";
+  return req.header("x-goog-authenticated-user-email") || "";
 }

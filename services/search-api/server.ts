@@ -25,6 +25,7 @@ import dotenv from "dotenv";
 import crypto from "node:crypto";
 import { BacklogService } from "./src/services/backlogService.ts";
 import { query } from "./src/lib/db.ts";
+import { assertEdgeAuthConfigured } from "./src/lib/edgeAuth.ts";
 import { CLI_VIEW_SQL, CFC_VIEW_SQL } from "./src/lib/compatViewSql.ts";
 import { registerContractsV2 } from "./src/routes/contractsV2.ts";
 // 新スキーマ(work-centric)read API。/api/v3/*。
@@ -440,6 +441,8 @@ import {
 dotenv.config();
 
 async function startServer() {
+  // AWS（AUTH_MODE=alb|cloudflare）で ALB_ARN・CF_ACCESS_* が足りなければ起動を止める。
+  assertEdgeAuthConfigured();
   const app = express();
   const PORT = Number(process.env.PORT) || 8080;
   const DOCUMENT_WORKER_URL =

@@ -18,7 +18,7 @@
 
 import type { Request, Response, NextFunction, RequestHandler } from "express";
 import { verify as verifySig, hasSigningSecret } from "./signedUrl.ts";
-import { verifyIap, isIapEnforced } from "./iap.ts";
+import { verifyIap, isIapEnforced, iapEmailHeader } from "./iap.ts";
 import { query } from "./db.ts";
 // 外部アドレス許可リスト(DB, 管理画面で編集)。env LB_ROLE_ALLOWLIST_EMAILS と併用。
 import { isEmailAllowlisted } from "../services/accessAllowlistService.ts";
@@ -84,7 +84,7 @@ function logAccess(
       path: req.path,
       ip: req.headers["x-forwarded-for"] || req.socket?.remoteAddress || null,
       ua: req.header("user-agent") || null,
-      iapEmail: req.header("x-goog-authenticated-user-email") || null,
+      iapEmail: iapEmailHeader(req) || null,
       ts: new Date().toISOString(),
       ...extra,
     };
@@ -258,7 +258,7 @@ export function requireSignedUrlOrIap(opts: Options): RequestHandler {
     } catch {
       /* fall through */
     }
-    const emailHdr = req.header("x-goog-authenticated-user-email") || "";
+    const emailHdr = iapEmailHeader(req);
     const m = emailHdr.match(/^accounts\.google\.com:(.+)$/);
     if (m && m[1]) {
       (req as any).user = { email: m[1], source: "iap_header" } as ReqUser;
@@ -360,7 +360,7 @@ export function requireIapUser(opts: {
     }
 
     // 2) Fallback to IAP header (unsigned, but trustworthy when behind LB)
-    const emailHdr = req.header("x-goog-authenticated-user-email") || "";
+    const emailHdr = iapEmailHeader(req);
     const m = emailHdr.match(/^accounts\.google\.com:(.+)$/);
     if (m && m[1]) {
       (req as any).user = { email: m[1], source: "iap_header" } as ReqUser;

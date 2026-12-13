@@ -38,3 +38,11 @@ jobs:
           cache-dependency-path: services/search-api/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npx tsc --noEmit
+      - run: npm test
+      # 入口の確かめ方・Workload Identity は V3 のファイルの写し。中身がずれていないかを確かめる。
+      - name: V3 と同じ検証コードか
+        run: |
+          S=../../apps/legalbridge-v3/src/server
+          cmp $S/alb-auth.ts src/lib/aws/alb-auth.ts
+          cmp $S/cf-access.ts src/lib/aws/cf-access.ts
+          cmp $S/integrations/aws-wif.ts src/lib/aws/aws-wif.ts

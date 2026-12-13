@@ -12,10 +12,32 @@
  * 前提: この SA に検収書 PDF が置かれた Drive フォルダ(共有ドライブ)の
  * 閲覧権限が付与されていること。権限が無い場合は 403/404 で throw する。
  */
-import { GoogleAuth } from "google-auth-library";
+import { GoogleAuth, Impersonated, type AuthClient } from "google-auth-library";
 import * as fs from "node:fs";
+import { awsWorkloadIdentity } from "./aws/aws-wif.ts";
 
+const DRIVE_READONLY = "https://www.googleapis.com/auth/drive.readonly";
 let cachedAuth: GoogleAuth | null = null;
+let cachedWif: AuthClient | null | undefined;
+
+/**
+ * AWS（GOOGLE_WIF_AUDIENCE あり）では鍵を使わず Workload Identity で読む。
+ * DRIVE_IMPERSONATE_SA があればその SA になりすます（V3 と同じ）。無ければ WIF の SA のまま。
+ * GCP（未設定）では null を返し、これまでどおり getAuth() を使う。
+ */
+export async function wifDriveClient(env: NodeJS.ProcessEnv = process.env): Promise<AuthClient | null> {
+  if (cachedWif !== undefined) return cachedWif;
+  const source = awsWorkloadIdentity(env);
+  if (!source) return (cachedWif = null);
+  const base = await source.client();
+  const target = String(env.DRIVE_IMPERSONATE_SA || "").trim();
+  cachedWif = target
+    ? new Impersonated({ sourceClient: base, targetPrincipal: target, targetScopes: [DRIVE_READONLY], lifetime: 3600, delegates: [] })
+    : base;
+  return cachedWif;
+}
+/** 試験用。 */
+export function resetDriveClientForTest() { cachedWif = undefined; cachedAuth = null; }
 
 function getAuth(): GoogleAuth {
   if (cachedAuth) return cachedAuth;
@@ -29,7 +51,7 @@ function getAuth(): GoogleAuth {
   }
   cachedAuth = new GoogleAuth({
     ...(keyFileUsable ? { keyFile } : {}),
-    scopes: ["https://www.googleapis.com/auth/drive.readonly"],
+    scopes: [DRIVE_READONLY],
   });
   return cachedAuth;
 }
@@ -55,7 +77,7 @@ export async function downloadDriveFile(driveLink: string): Promise<Buffer> {
   if (!fileId) {
     throw new Error(`Drive リンクから fileId を抽出できません: ${driveLink}`);
   }
-  const client = await getAuth().getClient();
+  const client = (await wifDriveClient()) ?? (await getAuth().getClient());
   const res = await client.request<ArrayBuffer>({
     url:
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}` +

@@ -14,6 +14,7 @@
  *     conflicts に記録して継続。最後に loser 本体を削除(id 基盤の実体のみ)。confirm 必須。
  */
 import type { Express, RequestHandler } from "express";
+import { iapEmailHeader } from "../lib/iap.ts";
 import express from "express";
 import { pool } from "../lib/db.ts";
 
@@ -250,7 +251,7 @@ export function registerEntityMergeRoutes(
 
     const actor =
       String(
-        (req as any).get?.("x-goog-authenticated-user-email") ||
+        iapEmailHeader(req) ||
           (req as any).user?.email ||
           b.actor ||
           ""

@@ -14,6 +14,7 @@
  *   V3_WEBHOOK_TOKEN  … V3 の WEBHOOK_TOKEN と同じ値（Secret legalbridge-v3-webhook-token）
  * V3 は --no-allow-unauthenticated なので、Google の ID トークン（audience＝V3 の URL）も付ける。
  * このサービスのサービスアカウントに V3 の roles/run.invoker が要る。
+ * AWS では V3_INTERNAL_URL を VPC の中の宛先（ECS Service Connect など）にし、ID トークンは付けない。
  */
 import { GoogleAuth } from "google-auth-library";
 
@@ -50,6 +51,9 @@ let auth: GoogleAuth | null = null;
 /** ID トークン。Cloud Run の外（ローカル）で取れないときは付けない（V3 側がローカルなら通る）。 */
 async function idTokenHeaders(audience: string): Promise<Record<string, string>> {
   if (process.env.V3_SKIP_ID_TOKEN === "1") return {};
+  // AWS（Workload Identity）では V3 へ VPC の中で直接届ける。Cloud Run の ID トークンは要らない
+  // （V3 の /internal/* は x-lb-webhook-token で守られている）。
+  if (String(process.env.GOOGLE_WIF_AUDIENCE || "").trim()) return {};
   try {
     auth ??= new GoogleAuth();
     const client = await auth.getIdTokenClient(audience);
