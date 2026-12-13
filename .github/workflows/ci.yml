@@ -46,3 +46,13 @@ jobs:
           cmp $S/alb-auth.ts src/lib/aws/alb-auth.ts
           cmp $S/cf-access.ts src/lib/aws/cf-access.ts
           cmp $S/integrations/aws-wif.ts src/lib/aws/aws-wif.ts
+
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: シェルの文法
+        run: for f in infra/aws/*.sh infra/local/bin/ops.sh infra/v3/deploy-migrate.sh; do bash -n "$f"; done
+      - name: DB 移行のイメージを作る
+        run: docker build -f infra/aws/migrate/Dockerfile -t legalbridge-migrate .

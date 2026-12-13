@@ -139,6 +139,56 @@ GCP 版の `infra/v3/203_retire_v2_schema.sql` は `public` の旧表を `legacy
 流していれば、コードを直さずに `PGOPTIONS="-c search_path=legacy_v2,public"` で読める
 （`DB_*` で接続するとき。pg が環境変数を読む）。DB 移行で移す範囲もこれで決まる。
 
+## 4.5 DB：移行と予備系の同期
+
+### デプロイのたびの DB 移行（GCP 版の Cloud Build の migrate の段の代わり）
+
+| ファイル | 役目 |
+|---|---|
+| `infra/aws/migrate/Dockerfile` | 移行の単発タスクのイメージ。psql 17・`infra/v3` の SQL・RDS の CA 束。アプリのイメージとは分ける |
+| `infra/aws/deploy-migrate-ecs.sh` | タスクの中で動く。`MIGRATE=on` のときだけ、SSL（既定 `verify-full`）で RDS につなぎ `infra/v3/deploy-migrate.sh` を流す |
+| `infra/aws/run-migrate-task.sh` | GitHub Actions から呼ぶ。`aws ecs run-task` で起動し、終わるまで待ち、ログを出し、失敗なら止める |
+
+流す SQL と順番（`catchup_schema.sql` → `deploy-migrations.txt`、控えは `lb_ops.deploy_migrations`）は GCP 版と同じ。
+タスク定義では `PGHOST`・`PGDATABASE`・`PGUSER` を環境変数、`PGPASSWORD` を Secrets Manager から渡す
+（RDS が管理するシークレットなら `<ARN>:password::`）。**v3 スキーマの無い DB には流せない**ので、先に下の初回の移し替えを済ませる。
+
+### 切替のとき 1 回だけ：Cloud SQL → RDS（`infra/aws/initial-load.sh`）
+
+拡張機能をそろえる → `v3` と `lb_ops` を `pg_dump -Fc`（元は読み取り専用）→ ランタイムロールが無ければ作る →
+`pg_restore` → `003_grants.sql` → `ANALYZE` → 表ごとの行数を元と先で突き合わせる（1 つでも違えば失敗）。
+先に同じスキーマがあれば上書きせずに止まる。search-api が `public`・`legacy_v2` を読むなら `SCHEMAS` に足す（4 章）。
+両方へ届く ops-aws コンテナ（Cloud SQL Auth Proxy と SSM の両方が入っている）で流すのが楽。
+その後、移行タスクを 1 回流して「今回 0 本」で終わることを確かめる。同期用の読み取りロール
+（`infra/local/sql/backup_role.sql`）も RDS で流す。
+
+### 予備系の同期（`infra/local`）
+
+| | GCP | AWS |
+|---|---|---|
+| コンテナ | `ops` | `ops-aws`（`ops` と同じことができ、AWS CLI・Session Manager プラグイン・RDS の CA 束を足したもの） |
+| ログイン | `docker compose run --rm login` | `docker compose run --rm ops-aws aws-login`（IAM Identity Center。設定とキャッシュは `keys/aws/`） |
+| つなぎ方 | `SYNC_MODE=proxy`（3307）か `export`（443） | `SYNC_MODE=ssm`（SSM のポート転送。443 だけで届く） |
+| `.env` に足すもの | | `SSM_TARGET`（中継のインスタンス ID）・`RDS_HOST`・`AWS_PROFILE`・`AWS_REGION` |
+
+`ops sync`・`ops sql-prod` は `SYNC_MODE=ssm` でそのまま動く。SSM 越しは宛先が 127.0.0.1 になるので、
+証明書は CA だけを確かめる（`RDS_SSLMODE=verify-ca`）。SSM は 443 番だけで届くので、GCP 版の `export`
+（バケットを経由する方式）に当たるものは作らない。
+
+**まだ対応していないこと：** 予備系のアプリが平時に RDS（primary）へ直接つなぐ経路と、`ops failback` で RDS へ
+持ち帰る経路。どちらも SSM の転送を常に張る口と、primary 側だけ SSL にする設定（`PRIMARY_DB_SSLMODE`。V3 の
+`db/target.ts`・`db/pool.ts`）が要る。予備系の運用を AWS へ移すときに足す。
+
+### 確かめたこと（2026-12-13、手元の Docker）
+
+- 移行のイメージを作り、ローカル版と同じ手順で作った DB に流す → 21 本流れる
+- `initial-load.sh`：元 → SSL の先へ 74 表・行数一致。2 回目は「もうスキーマがある」で止まる。ランタイムロールで読める
+- 先で移行タスクを流す → 「今回 0 本」。`verify-full` は RDS 以外の証明書を断る
+- ops-aws のイメージ（AWS CLI 2.22.35・Session Manager プラグイン・Proxy・psql 17）が動く
+- `SYNC_MODE=ssm` の `ops sync`・`ops sql-prod`（SSM の代わりに socat で転送）：SSL・読み取り専用でつながり、手元へ入る。
+  `SYNC_MODE=proxy` もこれまでどおり動く
+- 本物の AWS（ECS・RDS・SSM）ではまだ動かしていない
+
 ## 5. 作業一覧
 
 ### フェーズ 0：決めること（G1 までに）
@@ -159,8 +209,9 @@ GCP 版の `infra/v3/203_retire_v2_schema.sql` は `public` の旧表を `legacy
 - [x] `gmail-auth.ts`：メタデータサーバが無いときに、何が足りないか分かるエラーにする
 - [x] `routes.ts`：バックアップの記録で `APP_REVISION` を `K_REVISION` より先に読む
 - [x] search-api：Workload Identity・入口の確かめ方・V3 の呼び方（4 章）
-- [ ] `infra/aws/deploy-migrate.sh`（新規）：RDS に直接つないで `infra/v3/deploy-migrations.txt` の順に流す
-- [ ] `infra/local/bin/ops.sh`：`SYNC_MODE=ssm`、`SYNC_MODE=export` の置き場を S3 に
+- [x] DB 移行：`infra/aws/migrate/Dockerfile`・`deploy-migrate-ecs.sh`・`run-migrate-task.sh`、初回の移し替え `initial-load.sh`（4.5 章）
+- [x] `infra/local/bin/ops.sh`：`SYNC_MODE=ssm`・`aws-login`、`ops-aws` コンテナ（4.5 章）
+- [ ] 予備系のアプリ → RDS（primary）の経路と `ops failback` の RDS 対応（`PRIMARY_DB_SSLMODE`）
 
 ### フェーズ 1・3：インフラ・CI/CD
 

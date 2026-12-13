@@ -1,15 +1,19 @@
 # infra/aws
 
 V3 と search-api を AWS で動かすためのインフラ定義の置き場。道具は **Terraform**（2026-12-13 決定）。
-まだ中身は無く、置く予定の形だけを書いておく。
+Terraform はまだ無く、置く予定の形だけを書いておく。DB の移行の道具は先にある（`docs/aws/README.md` 4.5 章）。
 
 ```
 infra/aws/
+  migrate/Dockerfile      DB 移行の単発タスクのイメージ（済み）
+  deploy-migrate-ecs.sh   タスクの中で infra/v3/deploy-migrate.sh を流す（済み）
+  run-migrate-task.sh     GitHub Actions から移行タスクを起動して待つ（済み）
+  initial-load.sh         切替のとき 1 回だけ Cloud SQL → RDS（済み）
   modules/
     network/      VPC・サブネット（公開・非公開）・NAT・VPC エンドポイント
     database/     RDS for PostgreSQL・パラメータグループ・バックアップ・PITR
     app/          ECR・ECS クラスタ・タスク定義・サービス（V3・search-api）・タスクロール・ロググループ
-    secrets/      Secrets Manager（DB パスワード・Webhook の共有シークレット・連携の資格情報・Google の SA 鍵）
+    secrets/      Secrets Manager（DB パスワード・Webhook の共有シークレット・連携の資格情報。Google の SA 鍵は発行しない＝Workload Identity）
     jobs/         EventBridge Scheduler（定期実行 7 本）・API 送信先・接続
     storage/      S3（予備系の写し・DB の書き出し・最終バックアップ）
     monitoring/   CloudWatch のアラーム 5 本・合成監視（/health）

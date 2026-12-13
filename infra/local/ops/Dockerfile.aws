@@ -1,0 +1,22 @@
+# ops の AWS 版（docker compose の ops-aws）。中身は ops と同じ（psql 17・Cloud SQL Auth Proxy・bash・curl・jq）に、
+# AWS CLI v2・Session Manager プラグイン・RDS の CA 束を足す。
+#   RDS へは SSM のポート転送でつなぐ（SYNC_MODE=ssm。443 番だけで届く）。
+#   移行の間は Cloud SQL と RDS の両方へ届くように、Proxy も残す（infra/aws/initial-load.sh もこの中で走る）。
+# AWS CLI は公式イメージから、プラグインは公式の .deb から取り出す（apt のリポジトリを足さない）。
+FROM gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.15.0 AS proxy
+FROM amazon/aws-cli:2.22.35 AS awscli
+
+FROM postgres:17-bookworm
+ARG TARGETARCH
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends bash ca-certificates curl jq netcat-openbsd \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=proxy /cloud-sql-proxy /usr/local/bin/cloud-sql-proxy
+COPY --from=awscli /usr/local/aws-cli /usr/local/aws-cli
+RUN ln -s /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws
+RUN case "${TARGETARCH:-amd64}" in arm64) a=ubuntu_arm64 ;; *) a=ubuntu_64bit ;; esac \
+ && curl -fsSL -o /tmp/smp.deb "https://s3.amazonaws.com/session-manager-downloads/plugin/latest/$a/session-manager-plugin.deb" \
+ && dpkg -x /tmp/smp.deb /tmp/smp \
+ && install -m 755 /tmp/smp/usr/local/sessionmanagerplugin/bin/session-manager-plugin /usr/local/bin/session-manager-plugin \
+ && rm -rf /tmp/smp /tmp/smp.deb
+ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /etc/ssl/certs/rds-global-bundle.pem

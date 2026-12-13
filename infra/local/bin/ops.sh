@@ -3,6 +3,7 @@
 #
 #   ops sync              本番 v3 スキーマを写してローカル DB に入れる（平時に毎晩）
 #   ops export-info       エクスポート方式（SYNC_MODE=export）の準備に要る値を出す
+#   ops aws-login         AWS にログインする（IAM Identity Center。SYNC_MODE=ssm で使う。ops-aws コンテナで）
 #   ops import-backup <zip>
 #                         アプリ（監査・設定 › 出力）から落としたバックアップの ZIP を取り込む。
 #                         表の定義も本番のものに作り直す（本番のアプリの版も出す）
@@ -60,7 +61,8 @@ strip_cr() {
 }
 strip_cr SYNC_DB_PASSWORD SYNC_DB_USER SYNC_DB_HOST SYNC_DB_PORT \
          CLOUD_SQL_INSTANCE REMOTE_DB_NAME KEEP_DUMPS PGPASSWORD \
-         SYNC_MODE EXPORT_BUCKET EXPORT_SUBDIR
+         SYNC_MODE EXPORT_BUCKET EXPORT_SUBDIR \
+         RDS_HOST RDS_PORT SSM_TARGET RDS_SSLMODE RDS_SSLROOTCERT
 # 世代数が空だと prune が全部消してしまう。既定を置く。
 [ -n "$KEEP_DUMPS" ] || KEEP_DUMPS=14
 
@@ -1245,6 +1247,8 @@ SQL
 # 写しを取るとき（sync）と、読むだけの照会を流すとき（sql-prod）の両方で使う。
 open_remote() {
   [ -n "${SYNC_DB_PASSWORD:-}" ] || die "SYNC_DB_PASSWORD が空です（.env）"
+  REMOTE_SSL=""
+  if [ "${SYNC_MODE:-proxy}" = ssm ]; then open_ssm; return; fi
 
   # つなぎに行く先。既定はこのコンテナが上げる Proxy。
   # 社内ネットワークが 3307 番を塞いでいる場合は、Proxy を PC 側で動かして
@@ -1294,6 +1298,59 @@ open_remote() {
   REMOTE_HOST="$host"; REMOTE_PORT="$port"; REMOTE_PROXY="$proxy"
 }
 
+# ---------------------------------------------------------------------
+# AWS（RDS）へは SSM のポート転送でつなぐ（SYNC_MODE=ssm）。443 番だけで届き、RDS を外に出さない。
+#   SSM_TARGET  転送の中継（VPC の中の SSM 管理下のインスタンス ID。i-...）
+#   RDS_HOST    RDS のエンドポイント（中継から見た宛先）
+#   AWS_PROFILE ログインしたプロファイル（ops aws-login）
+# 中継の先は 127.0.0.1 なので、証明書は名前ではなく CA だけを確かめる（RDS_SSLMODE=verify-ca）。
+# ---------------------------------------------------------------------
+open_ssm() {
+  command -v aws >/dev/null && command -v session-manager-plugin >/dev/null \
+    || die "aws と session-manager-plugin がありません。ops-aws コンテナで走らせてください（docker compose run --rm ops-aws ...）"
+  [ -n "${SSM_TARGET:-}" ] || die "SSM_TARGET が空です（.env。中継のインスタンス ID）"
+  [ -n "${RDS_HOST:-}" ] || die "RDS_HOST が空です（.env。RDS のエンドポイント）"
+  local port="${SYNC_DB_PORT:-5433}"
+  aws sts get-caller-identity >/dev/null 2>&1 \
+    || die "AWS のログインが切れています。docker compose run --rm ops-aws aws-login を先に"
+
+  log "SSM のポート転送を張る（$SSM_TARGET → $RDS_HOST:${RDS_PORT:-5432}）"
+  aws ssm start-session --target "$SSM_TARGET" \
+    --document-name AWS-StartPortForwardingSessionToRemoteHost \
+    --parameters "host=$RDS_HOST,portNumber=${RDS_PORT:-5432},localPortNumber=$port" > /tmp/ssm.log 2>&1 &
+  REMOTE_PROXY=$!
+  trap 'kill ${REMOTE_PROXY:-0} 2>/dev/null || true' EXIT
+  for _ in $(seq 1 30); do
+    pg_isready -h 127.0.0.1 -p "$port" -q && break
+    sleep 1
+  done
+  if ! pg_isready -h 127.0.0.1 -p "$port" -q; then
+    echo "--- ssm log ---" >&2; tail -n 10 /tmp/ssm.log >&2
+    die "SSM のポート転送がつながりません（中継のインスタンス・SSM の権限・RDS のセキュリティグループを確かめる）"
+  fi
+  REMOTE_HOST=127.0.0.1; REMOTE_PORT="$port"
+  local mode="${RDS_SSLMODE:-verify-ca}" ca="${RDS_SSLROOTCERT:-/etc/ssl/certs/rds-global-bundle.pem}"
+  REMOTE_SSL="sslmode=$mode"
+  case "$mode" in verify-*) REMOTE_SSL="$REMOTE_SSL sslrootcert=$ca" ;; esac
+}
+
+# 本番の DB 名。SSM 経由のときは SSL の指定を足した接続文字列にする
+# （PGSSLMODE を環境変数で渡すと、手元の DB への復元まで SSL を求めてしまう）。
+remote_db() {
+  if [ -n "${REMOTE_SSL:-}" ]; then echo "dbname=$REMOTE_DB_NAME $REMOTE_SSL"; else echo "$REMOTE_DB_NAME"; fi
+}
+
+aws_login() {
+  command -v aws >/dev/null || die "aws がありません。ops-aws コンテナで走らせてください"
+  if [ -z "$(aws configure get sso_start_url 2>/dev/null || aws configure get sso_session 2>/dev/null)" ]; then
+    log "初回：IAM Identity Center の設定を作る（表示に従って入力。設定は keys/aws/ に残る）"
+    aws configure sso --use-device-code
+  else
+    aws sso login --use-device-code
+  fi
+  aws sts get-caller-identity --query Arn --output text
+}
+
 # 開けた口を閉じる。PC 側の Proxy を使っているときは何もしない。
 close_remote() {
   [ -n "${REMOTE_PROXY:-}" ] && kill "$REMOTE_PROXY" 2>/dev/null || true
@@ -1309,10 +1366,10 @@ sync_proxy() {
   local file="$DUMPS/v3_$(date '+%Y%m%d_%H%M').dump"
   log "本番の v3 スキーマを写す → $file"
   # 所有者と権限は持ち込まない（本番だけにあるロールで復元が止まるのを避ける）。
-  if ! PGPASSWORD="$SYNC_DB_PASSWORD" pg_dump -h "$host" -p "$port" -U "$SYNC_DB_USER" -d "$REMOTE_DB_NAME" \
+  if ! PGPASSWORD="$SYNC_DB_PASSWORD" pg_dump -h "$host" -p "$port" -U "$SYNC_DB_USER" -d "$(remote_db)" \
       -n v3 -Fc --no-owner --no-privileges -f "$file"; then
     rm -f "$file"
-    if [ -n "$proxy" ]; then echo "--- proxy log ---" >&2; tail -n 20 /tmp/proxy.log >&2; fi
+    if [ -n "$proxy" ]; then echo "--- proxy log ---" >&2; tail -n 20 /tmp/proxy.log /tmp/ssm.log 2>/dev/null >&2 || true; fi
     die "写しを取れませんでした（上のログを見る。認証切れなら README の「同期が失敗するとき」）"
   fi
   [ -n "$proxy" ] && kill $proxy 2>/dev/null || true
@@ -1451,7 +1508,9 @@ sync() {
   case "${SYNC_MODE:-proxy}" in
     proxy)  sync_proxy ;;
     export) sync_export ;;
-    *) die "SYNC_MODE は proxy か export です: ${SYNC_MODE}" ;;
+    # AWS（RDS）。口の開け方（open_remote）だけが違い、写し方は proxy と同じ。
+    ssm)    sync_proxy ;;
+    *) die "SYNC_MODE は proxy・export・ssm のどれかです: ${SYNC_MODE}" ;;
   esac
 }
 
@@ -1479,7 +1538,7 @@ sql_prod() {
   local rc=0
   PGPASSWORD="$SYNC_DB_PASSWORD" \
   PGOPTIONS="-c default_transaction_read_only=on -c client_min_messages=warning" \
-    psql -h "$REMOTE_HOST" -p "$REMOTE_PORT" -U "$SYNC_DB_USER" -d "$REMOTE_DB_NAME" \
+    psql -h "$REMOTE_HOST" -p "$REMOTE_PORT" -U "$SYNC_DB_USER" -d "$(remote_db)" \
          -v ON_ERROR_STOP=1 "${vars[@]+"${vars[@]}"}" -f "$file" || rc=$?
   close_remote
   [ "$rc" -eq 0 ] || die "照会が止まりました（上のエラーを見る）"
@@ -1886,6 +1945,7 @@ case "${1:-}" in
   rehearse-init) rehearse_init ;;
   sync) sync ;;
   export-info) export_info ;;
+  aws-login) aws_login ;;
   import-backup) shift; import_backup "${1:-}" ;;
   import-rows) shift; import_rows "${1:-}" ;;
   import-contacts) shift; import_contacts "${1:-}" ;;

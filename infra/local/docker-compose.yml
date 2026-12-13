@@ -202,6 +202,30 @@ services:
       - ./keys:/keys:ro
     entrypoint: ["bash", "/usr/local/bin/ops"]
 
+  # ops の AWS 版（RDS へ SSM のポート転送でつなぐ。docs/aws/README.md「予備系」）。
+  # ops と同じことができ、加えて aws-login と SYNC_MODE=ssm が使える。
+  #   docker compose run --rm ops-aws aws-login   # 初回と、ログインが切れたとき
+  #   docker compose run --rm ops-aws sync        # .env に SYNC_MODE=ssm・SSM_TARGET・RDS_HOST
+  # AWS のログイン（IAM Identity Center）の設定とキャッシュは keys/aws/ に残す（git に入らない）。
+  ops-aws:
+    extends:
+      service: ops
+    build:
+      context: ./ops
+      dockerfile: Dockerfile.aws
+    profiles: ["ops-aws"]
+    environment:
+      AWS_PROFILE: ${AWS_PROFILE:-default}
+      AWS_REGION: ${AWS_REGION:-ap-northeast-1}
+      SSM_TARGET: ${SSM_TARGET:-}
+      RDS_HOST: ${RDS_HOST:-}
+      RDS_PORT: ${RDS_PORT:-5432}
+      # SSM 越し（127.0.0.1）は名前が合わないので CA だけ確かめる。
+      RDS_SSLMODE: ${RDS_SSLMODE:-verify-ca}
+    volumes:
+      - ./keys/aws:/root/.aws
+      - ../aws:/aws:ro
+
   # 予行用の「本番役」の DB（docs/v3-local-app-cloud-db.md「予行」）。本番に触らずに
   # 切り替え → 書く → 戻す を一巡するためのもの。普段の up では立たない（profile: rehearsal）。
   #   docker compose --profile rehearsal up -d db-primary
